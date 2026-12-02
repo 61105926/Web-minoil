@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getLocalTimeZone, today } from "@internationalized/date";
-import { AlertTriangle, ChevronLeft, ChevronRight, MarkerPin01, Plus, Route, SearchLg, Signal01, Truck01, Users01 } from "@untitledui/icons";
+import {
+    AlertTriangle,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    ChevronUp,
+    MarkerPin01,
+    Plus,
+    Route,
+    SearchLg,
+    Signal01,
+    Truck01,
+    Users01,
+} from "@untitledui/icons";
 import mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
 import { CampoFecha } from "@/components/app/campo-fecha";
+import { EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
@@ -11,6 +25,7 @@ import { Dialog, Modal, ModalOverlay } from "@/components/application/modals/mod
 import { Tab, TabList, TabPanel, Tabs } from "@/components/application/tabs/tabs";
 import { Badge, BadgeWithDot } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
+import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import { CloseButton } from "@/components/base/buttons/close-button";
 import { Input } from "@/components/base/input/input";
 import {
@@ -37,6 +52,9 @@ const estadoEntrega = (e: number) =>
           ? { label: "En curso", color: "blue" as const }
           : { label: "Pendiente", color: "warning" as const };
 
+/** En pantallas chicas la lista y la ficha tapan el mapa, así que se abren solo cuando hacen falta. */
+const esEscritorio = () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+
 const pastilla = "rounded-lg bg-primary/95 shadow-md ring-1 ring-secondary backdrop-blur-sm";
 
 export default function Distribuidores() {
@@ -47,7 +65,8 @@ export default function Distribuidores() {
     const [errorMapa, setErrorMapa] = useState(mapboxgl.accessToken ? "" : "Falta configurar el token de Mapbox (VITE_MAPBOX_TOKEN).");
     const [estilo, setEstilo] = useState<string>(ESTILOS_MAPA[0].id);
     const [trafico, setTrafico] = useState(false);
-    const [panelAbierto, setPanelAbierto] = useState(true);
+    const [panelAbierto, setPanelAbierto] = useState(esEscritorio);
+    const [fichaMinimizada, setFichaMinimizada] = useState(false);
 
     const [distribuidores, setDistribuidores] = useState<Distribuidor[]>([]);
     const [cargando, setCargando] = useState(true);
@@ -73,6 +92,8 @@ export default function Distribuidores() {
     const [errorNuevo, setErrorNuevo] = useState("");
 
     const seleccionar = useCallback((d: Distribuidor) => {
+        setFichaMinimizada(false);
+        if (!esEscritorio()) setPanelAbierto(false);
         setSeleccionado((prev) => {
             if (prev?.ID !== d.ID) {
                 mapa.current?.olvidarDibujo();
@@ -330,7 +351,7 @@ export default function Distribuidores() {
                             onChange={setBusqueda}
                         />
                     </div>
-                    <ul className="flex-1 divide-y divide-secondary overflow-y-auto">
+                    <ul className={cx("flex-1 divide-y divide-secondary overflow-y-auto", cargando && "hidden")}>
                         {filtrados.map((d) => {
                             const activo = seleccionado?.ID === d.ID;
                             return (
@@ -357,8 +378,8 @@ export default function Distribuidores() {
                         {!cargando && filtrados.length === 0 && (
                             <li className="px-3 py-8 text-center text-sm text-tertiary">{busqueda ? "Sin resultados" : "Sin distribuidores"}</li>
                         )}
-                        {cargando && <li className="px-3 py-8 text-center text-sm text-tertiary">Cargando...</li>}
                     </ul>
+                    {cargando && <EsqueletoLista filas={8} className="flex-1 overflow-hidden" />}
                 </div>
                 <button
                     type="button"
@@ -376,11 +397,11 @@ export default function Distribuidores() {
                 {seleccionado && (
                     <div
                         className={cx(
-                            "absolute right-3 bottom-3 z-10 flex max-h-[calc(100%-4.5rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col overflow-hidden",
-                            "rounded-xl bg-primary shadow-xl ring-1 ring-secondary",
+                            "absolute inset-x-3 bottom-3 z-10 flex flex-col overflow-hidden sm:left-auto sm:w-88",
+                            "max-h-[60%] rounded-xl bg-primary shadow-xl ring-1 ring-secondary sm:max-h-[calc(100%-4.5rem)]",
                         )}
                     >
-                        <div className="flex items-center gap-3 border-b border-secondary p-4">
+                        <div className={cx("flex items-center gap-3 p-4", !fichaMinimizada && "border-b border-secondary")}>
                             <FeaturedIcon color="brand" theme="light" size="md" icon={Truck01} />
                             <div className="min-w-0 flex-1">
                                 <p className="truncate text-md font-semibold text-primary">{seleccionado.NOMBRE}</p>
@@ -390,13 +411,20 @@ export default function Distribuidores() {
                                         : "Sin coordenadas"}
                                 </p>
                             </div>
+                            <ButtonUtility
+                                size="xs"
+                                color="tertiary"
+                                icon={fichaMinimizada ? ChevronUp : ChevronDown}
+                                tooltip={fichaMinimizada ? "Expandir" : "Minimizar"}
+                                onPress={() => setFichaMinimizada((v) => !v)}
+                            />
                             <CloseButton onPress={cerrarFicha} size="md" />
                         </div>
 
                         <Tabs
                             selectedKey={pestana}
                             onSelectionChange={(k) => setPestana(k as "trayectoria" | "clientes")}
-                            className="flex min-h-0 flex-1 flex-col"
+                            className={cx("min-h-0 flex-1 flex-col", fichaMinimizada ? "hidden" : "flex")}
                         >
                             <TabList type="button-minimal" size="sm" fullWidth aria-label="Detalle" className="mx-4 mt-3">
                                 <Tab id="trayectoria" icon={Route}>

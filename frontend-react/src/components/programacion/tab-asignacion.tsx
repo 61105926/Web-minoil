@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Edit01, Link03, Package, Plus, SearchLg, Trash01 } from "@untitledui/icons";
 import { Buscador } from "@/components/app/buscador";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
-import { BotonesExcel, VistaPreviaExcel, descargarPlantilla, leerExcel } from "@/components/app/importar-excel";
+import { EsqueletoTarjetas } from "@/components/app/esqueleto";
+import { ImportarExcel, descargarPlantilla } from "@/components/app/importar-excel";
+import { MenuAcciones } from "@/components/app/menu-acciones";
 import { Paginacion } from "@/components/app/paginacion";
 import { toast } from "@/components/app/toast";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
-import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
 import { Dialog, Modal, ModalOverlay } from "@/components/application/modals/modal";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
@@ -81,9 +82,6 @@ export const TabAsignacion = ({ asignaciones, productos, tradeItems, cargando, r
     const [error, setError] = useState("");
     const [aEliminar, setAEliminar] = useState<PlayerSap | null>(null);
     const [eliminando, setEliminando] = useState(false);
-    const [filasExcel, setFilasExcel] = useState<Record<string, unknown>[] | null>(null);
-    const [importando, setImportando] = useState(false);
-    const [errorExcel, setErrorExcel] = useState("");
 
     const filtradas = useMemo(() => {
         const q = filtro.toLowerCase();
@@ -138,31 +136,15 @@ export const TabAsignacion = ({ asignaciones, productos, tradeItems, cargando, r
         }
     };
 
-    const importar = async () => {
-        if (!filasExcel) return;
-        setImportando(true);
-        setErrorExcel("");
+    const importar = async (filas: Record<string, unknown>[]) => {
+        const items = filas.map(mapearFila).filter((i) => i.itemCode);
+        if (!items.length) throw new Error("Ninguna fila tiene la columna itemCode.");
         try {
-            const items = filasExcel.map(mapearFila).filter((i) => i.itemCode);
             const r = await svc.importPlayerSap(items);
-            setFilasExcel(null);
-            toast.success("Importación completada", `${r.inserted} nuevas, ${r.updated} actualizadas`);
             await recargar();
+            return `${r.inserted} nuevas, ${r.updated} actualizadas`;
         } catch (e: any) {
-            setErrorExcel(e?.response?.data?.message ?? "Error al importar.");
-        } finally {
-            setImportando(false);
-        }
-    };
-
-    const abrirExcel = async (file: File) => {
-        try {
-            const filas = await leerExcel(file);
-            if (!filas.length) return toast.warning("El archivo no contiene datos");
-            setErrorExcel("");
-            setFilasExcel(filas);
-        } catch {
-            toast.error("No se pudo leer el archivo", "Debe ser .xlsx, .xls o .csv");
+            throw new Error(e?.response?.data?.message ?? "Error al importar.");
         }
     };
 
@@ -179,8 +161,11 @@ export const TabAsignacion = ({ asignaciones, productos, tradeItems, cargando, r
                     value={filtro}
                     onChange={setFiltro}
                 />
-                <BotonesExcel
-                    onArchivo={abrirExcel}
+                <ImportarExcel
+                    titulo="Importar asignaciones"
+                    columnas="itemCode, canal, players1, players2, players3"
+                    onImportar={importar}
+                    onImportado={(resumen) => toast.success("Importación completada", resumen)}
                     onPlantilla={() =>
                         descargarPlantilla(
                             "plantilla_asignaciones.xlsx",
@@ -201,9 +186,7 @@ export const TabAsignacion = ({ asignaciones, productos, tradeItems, cargando, r
             </div>
 
             {cargando ? (
-                <div className="flex justify-center py-16">
-                    <LoadingIndicator type="line-simple" size="md" label="Cargando asignaciones..." />
-                </div>
+                <EsqueletoTarjetas />
             ) : filtradas.length === 0 ? (
                 <EmptyState size="sm" className="py-12">
                     <EmptyState.Header pattern="none">
@@ -242,10 +225,13 @@ export const TabAsignacion = ({ asignaciones, productos, tradeItems, cargando, r
                                             {a.itemName || "—"}
                                         </p>
                                     </div>
-                                    <div className="flex shrink-0 gap-0.5">
-                                        <ButtonUtility size="xs" color="tertiary" icon={Edit01} tooltip="Editar" onPress={() => abrir(a)} />
-                                        <ButtonUtility size="xs" color="tertiary" icon={Trash01} tooltip="Eliminar" onPress={() => setAEliminar(a)} />
-                                    </div>
+                                    <MenuAcciones
+                                        label={`Acciones de ${a.itemCode}`}
+                                        acciones={[
+                                            { id: "editar", label: "Editar", icon: Edit01, onAction: () => abrir(a) },
+                                            { id: "eliminar", label: "Eliminar", icon: Trash01, onAction: () => setAEliminar(a) },
+                                        ]}
+                                    />
                                 </div>
                                 <ul className="flex flex-col gap-2 border-t border-secondary px-4 py-3">
                                     {([1, 2, 3] as const).map((n) => {
@@ -385,16 +371,6 @@ export const TabAsignacion = ({ asignaciones, productos, tradeItems, cargando, r
                 icon={Trash01}
                 isLoading={eliminando}
                 onConfirm={eliminar}
-            />
-
-            <VistaPreviaExcel
-                filas={filasExcel}
-                titulo="Importar asignaciones desde Excel"
-                textoConfirmar={`Importar ${filasExcel?.length ?? 0} asignaciones`}
-                error={errorExcel}
-                importando={importando}
-                onClose={() => setFilasExcel(null)}
-                onConfirm={importar}
             />
         </div>
     );

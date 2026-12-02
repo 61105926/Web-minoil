@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Building07, CheckCircle, Download01, PackageSearch, SearchLg } from "@untitledui/icons";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
+import { Esqueleto, EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
@@ -440,8 +441,12 @@ export default function RelevamientoImpostor() {
                         )}
 
                         {loadingSalas ? (
-                            <div className="flex justify-center py-16">
-                                <LoadingIndicator type="line-simple" size="md" label="Cargando salas..." />
+                            <div className="overflow-hidden rounded-xl bg-primary shadow-xs ring-1 ring-secondary">
+                                <div className="flex flex-col gap-2 border-b border-secondary p-4">
+                                    <Esqueleto className="h-10 w-full rounded-lg" />
+                                    <Esqueleto className="h-4 w-28" />
+                                </div>
+                                <EsqueletoLista filas={6} />
                             </div>
                         ) : errorSalas ? (
                             <EmptyState size="sm">
@@ -633,7 +638,7 @@ export default function RelevamientoImpostor() {
             {/* Barra de acciones fija */}
             {["seleccionar-productos", "sala", "bodega", "pregunta-bodega", "resumen"].includes(fase) && (
                 <div
-                    className="fixed inset-x-0 bottom-0 z-20 border-t border-secondary bg-primary/95 px-4 py-3 backdrop-blur lg:left-70"
+                    className="fixed inset-x-0 bottom-0 z-20 border-t border-secondary bg-primary/95 px-4 py-3 backdrop-blur lg:left-(--menu-ancho)"
                     style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
                 >
                     <div className="mx-auto flex max-w-3xl gap-3 md:px-8">

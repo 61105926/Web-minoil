@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type DateValue, getLocalTimeZone, today } from "@internationalized/date";
 import { AlertCircle, Building07, Check, Download01, RefreshCw05, Trash01 } from "@untitledui/icons";
+import { BarraSegmentada, type Segmento } from "@/components/app/barra-segmentada";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
+import { Esqueleto, EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
 import { DatePicker } from "@/components/application/date-picker/date-picker";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
-import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
 import { Table, TableCard } from "@/components/application/table/table";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
@@ -23,11 +24,11 @@ import { descargarReporteReemplazo } from "@/utils/reemplazo-cerveza-pdf";
 
 type Estado = "pinchado" | "abollado" | "por_vencer" | "vencido";
 
-const ESTADOS: { valor: Estado; label: string; color: "error" | "warning" | "blue" | "gray" }[] = [
+const ESTADOS: { valor: Estado; label: string; color: "error" | "warning" | "blue" | "purple" }[] = [
     { valor: "pinchado", label: "Pinchado", color: "error" },
     { valor: "abollado", label: "Abollado", color: "warning" },
     { valor: "por_vencer", label: "Por vencer", color: "blue" },
-    { valor: "vencido", label: "Vencido", color: "gray" },
+    { valor: "vencido", label: "Vencido", color: "purple" },
 ];
 
 const estadoInfo = (obs: string | null) => ESTADOS.find((e) => e.valor === obs);
@@ -184,6 +185,21 @@ export default function ReemplazoCerveza() {
 
     const totalUnidades = registros.reduce((acc, r) => acc + Number(r.stock || 0), 0);
 
+    // Unidades por estado, en el orden validado para los colores del gráfico.
+    const unidadesPorEstado = useMemo((): Segmento[] => {
+        const suma = (filtro: (r: ReemplazoCervezaRecord) => boolean) => registros.filter(filtro).reduce((acc, r) => acc + Number(r.stock || 0), 0);
+        const orden: Estado[] = ["pinchado", "por_vencer", "abollado", "vencido"];
+        return [
+            ...orden.map((valor) => ({
+                id: valor,
+                label: ESTADOS.find((e) => e.valor === valor)!.label,
+                valor: suma((r) => r.observations === valor),
+                color: valor.replace("_", "-"),
+            })),
+            { id: "otro", label: "Sin estado", valor: suma((r) => !estadoInfo(r.observations)), color: "otro" },
+        ];
+    }, [registros]);
+
     const descargarPdf = async () => {
         if (!sala) return;
         setGenerandoPdf(true);
@@ -333,8 +349,12 @@ export default function ReemplazoCerveza() {
                         </EmptyState>
                     </div>
                 ) : cargandoRegistros && registros.length === 0 ? (
-                    <div className="flex justify-center rounded-xl py-16 ring-1 ring-secondary">
-                        <LoadingIndicator type="line-simple" size="md" label="Cargando registros..." />
+                    <div className="overflow-hidden rounded-xl bg-primary shadow-xs ring-1 ring-secondary">
+                        <div className="flex flex-col gap-2 border-b border-secondary px-4 py-5 md:px-6">
+                            <Esqueleto className="h-5 w-40" />
+                            <Esqueleto className="h-4 w-28" />
+                        </div>
+                        <EsqueletoLista filas={4} />
                     </div>
                 ) : registros.length === 0 ? (
                     <div className="rounded-xl bg-primary py-12 shadow-xs ring-1 ring-secondary">
@@ -355,6 +375,9 @@ export default function ReemplazoCerveza() {
                             badge={`${registros.length} ${registros.length === 1 ? "registro" : "registros"}`}
                             description={`${totalUnidades} unidades en total`}
                         />
+                        <div className="border-b border-secondary px-4 py-4 md:px-6">
+                            <BarraSegmentada titulo="Unidades por estado" segmentos={unidadesPorEstado} unidad="u." />
+                        </div>
                         {grupos.map(([dia, items]) => (
                             <div key={dia}>
                                 <p className="border-b border-secondary bg-secondary px-6 py-2 text-xs font-semibold text-tertiary">

@@ -28,8 +28,10 @@ npm run build   # compila a ../backend/public, que es lo que sirve el backend Ne
 src/
 ├── pages/                 Una pantalla por ruta (carga diferida)
 ├── components/
-│   ├── app/               Piezas propias de la app: layout, encabezado de página, avisos,
-│   │                      confirmación, buscador, paginación, campo de fecha, importación Excel
+│   ├── app/               Piezas propias de la app: layout (menú minimizable y menú de cuenta),
+│   │                      encabezado de página, avisos, confirmación, buscador, paginación,
+│   │                      campo de fecha, importación Excel, menú "⋯", esqueletos de carga,
+│   │                      barra segmentada
 │   ├── impostor/          Conteo de Relevamiento de Impostor
 │   ├── programacion/      Pestañas de Programación de relevamiento
 │   ├── distribuidores/    Clase que maneja el mapa de Mapbox
@@ -49,7 +51,10 @@ src/
   `npx untitledui@latest add <componente>`.
 - Usar los componentes de `components/app` para que todas las pantallas se vean igual:
   `PageHeader`/`PageContainer`, `toast`, `ConfirmDialog` (nunca `window.confirm`/`alert`),
-  `Buscador`, `CampoFecha`, `Paginacion`.
+  `Buscador`, `CampoFecha`, `Paginacion`, `ImportarExcel`, `MenuAcciones` (acciones de tarjetas y filas),
+  `EsqueletoTarjetas`/`EsqueletoLista` (mientras carga) y `SlideoutMenu` para formularios largos.
+- Colores de gráficos: variables `--viz-*` en `styles/globals.css`, validadas para daltonismo en
+  claro y oscuro; si se agregan o reordenan, volver a validarlas.
 - Fechas en hora local (`today(getLocalTimeZone())`), nunca `toISOString()` para "hoy".
 - Archivos en kebab-case e imports de `react-aria-components` con prefijo `Aria*` (ver `CLAUDE.md`).
 - Modo oscuro: clase `dark-mode` en `<html>`, manejada por `ThemeProvider`.

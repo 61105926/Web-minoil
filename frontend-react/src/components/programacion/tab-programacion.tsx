@@ -3,13 +3,14 @@ import { AlertTriangle, Calendar, CalendarCheck01, ChevronDown, Edit01, Plus, Se
 import { Buscador } from "@/components/app/buscador";
 import { CampoFecha } from "@/components/app/campo-fecha";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
+import { EsqueletoTarjetas } from "@/components/app/esqueleto";
+import { MenuAcciones } from "@/components/app/menu-acciones";
 import { Paginacion } from "@/components/app/paginacion";
 import { toast } from "@/components/app/toast";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
-import { Dialog, Modal, ModalOverlay } from "@/components/application/modals/modal";
+import { SlideoutMenu } from "@/components/application/slideout-menus/slideout-menu";
 import { Badge, BadgeWithIcon } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
-import { CloseButton } from "@/components/base/buttons/close-button";
 import { Input } from "@/components/base/input/input";
 import { Select } from "@/components/base/select/select";
 import { Toggle } from "@/components/base/toggle/toggle";
@@ -68,7 +69,9 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
     const [page, setPage] = useState(1);
 
     // ---------- Editar / eliminar ----------
+    // `editando` se conserva al cerrar para que el panel no quede vacío durante la animación de salida.
     const [editando, setEditando] = useState<PlayersTask | null>(null);
+    const [edicionAbierta, setEdicionAbierta] = useState(false);
     const [editForm, setEditForm] = useState({ fechaini: "", fechafin: "", cartera: 0 });
     const [editNivel, setEditNivel] = useState<Nivel>("nacional");
     const [editAlcance, setEditAlcance] = useState<string[]>([]);
@@ -163,7 +166,10 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
         setEditForm({ fechaini: t.fechaini, fechafin: t.fechafin, cartera: t.cartera });
         setEditNivel(((t.nivel as Nivel) ?? "nacional") || "nacional");
         setEditAlcance(alcanceFromString(t.alcance));
+        setEdicionAbierta(true);
     };
+
+    const cerrarEdicion = () => !guardandoEdicion && setEdicionAbierta(false);
 
     const guardarEdicion = async () => {
         if (!editando) return;
@@ -175,7 +181,7 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
             const payload = { ...editForm, nivel: editNivel, alcance: alcanceToString(editAlcance) };
             await svc.updateTarea(editando.itemCode, editando.fecha, payload);
             setTareas((prev) => prev.map((x) => (x.itemCode === editando.itemCode && x.fecha === editando.fecha ? { ...x, ...payload } : x)));
-            setEditando(null);
+            setEdicionAbierta(false);
             toast.success("Programación actualizada");
         } catch (e: any) {
             setEditError(e?.response?.data?.message ?? "Error al guardar.");
@@ -361,7 +367,9 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
             </div>
 
             {/* Lista */}
-            {filtradas.length === 0 ? (
+            {cargando && tareas.length === 0 ? (
+                <EsqueletoTarjetas />
+            ) : filtradas.length === 0 ? (
                 <div className="rounded-xl bg-primary py-12 shadow-xs ring-1 ring-secondary">
                     <EmptyState size="sm">
                         <EmptyState.Header pattern="none">
@@ -405,7 +413,16 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
                                                 {nombreProducto(t) || "—"}
                                             </p>
                                         </div>
-                                        <Toggle size="sm" aria-label="Activa" isSelected={!!t.activo} onChange={(v) => toggleActivo(t, v)} />
+                                        <div className="flex shrink-0 items-center gap-1">
+                                            <Toggle size="sm" aria-label="Activa" isSelected={!!t.activo} onChange={(v) => toggleActivo(t, v)} />
+                                            <MenuAcciones
+                                                label={`Acciones de ${t.itemCode}`}
+                                                acciones={[
+                                                    { id: "editar", label: "Editar", icon: Edit01, onAction: () => abrirEdicion(t) },
+                                                    { id: "eliminar", label: "Eliminar", icon: Trash01, onAction: () => setAEliminar(t) },
+                                                ]}
+                                            />
+                                        </div>
                                     </div>
 
                                     <div className="flex flex-col gap-2 px-4 pb-3">
@@ -433,15 +450,6 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
                                             <li className="text-sm text-quaternary">Sin competidores</li>
                                         )}
                                     </ul>
-
-                                    <div className="flex justify-end gap-1 border-t border-secondary px-3 py-2">
-                                        <Button color="tertiary" size="sm" iconLeading={Edit01} onPress={() => abrirEdicion(t)}>
-                                            Editar
-                                        </Button>
-                                        <Button color="tertiary-destructive" size="sm" iconLeading={Trash01} onPress={() => setAEliminar(t)}>
-                                            Eliminar
-                                        </Button>
-                                    </div>
                                 </div>
                             );
                         })}
@@ -450,56 +458,57 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
                 </>
             )}
 
-            {/* Modal editar */}
-            <ModalOverlay isOpen={!!editando} onOpenChange={(open) => !open && !guardandoEdicion && setEditando(null)} isDismissable={!guardandoEdicion}>
-                <Modal className="max-w-xl">
-                    <Dialog aria-label="Editar programación">
-                        {editando && (
-                            <div className="w-full">
-                                <div className="relative flex items-start gap-4 border-b border-secondary p-5">
-                                    <FeaturedIcon color="brand" theme="light" size="md" icon={Edit01} />
-                                    <div className="min-w-0 pr-8">
-                                        <h2 className="text-lg font-semibold text-primary">Editar programación</h2>
-                                        <p className="truncate text-sm text-tertiary">
-                                            <span className="font-mono">{editando.itemCode}</span> · {editando.itemName}
-                                        </p>
-                                    </div>
-                                    <CloseButton onPress={() => setEditando(null)} size="lg" className="absolute top-3 right-3" />
-                                </div>
-                                <div className="flex flex-col gap-5 p-5">
-                                    <div className="grid gap-4 sm:grid-cols-2">
-                                        <CampoFecha label="Inicio" value={editForm.fechaini} onChange={(v) => setEditForm((f) => ({ ...f, fechaini: v }))} />
-                                        <CampoFecha
-                                            label="Fin"
-                                            isInvalid={editForm.fechafin < editForm.fechaini}
-                                            value={editForm.fechafin}
-                                            onChange={(v) => setEditForm((f) => ({ ...f, fechafin: v }))}
-                                        />
-                                    </div>
-                                    <AlcanceSelector
-                                        nivel={editNivel}
-                                        items={editAlcance}
-                                        onNivelChange={setEditNivel}
-                                        onItemsChange={setEditAlcance}
-                                        ciudades={ciudades}
-                                        rutas={rutas}
-                                        isInvalid={!!editError && editNivel !== "nacional" && editAlcance.length === 0}
-                                    />
-                                    {editError && <p className="text-sm text-error-primary">{editError}</p>}
-                                </div>
-                                <div className="flex justify-end gap-3 border-t border-secondary p-4">
-                                    <Button color="secondary" isDisabled={guardandoEdicion} onPress={() => setEditando(null)}>
-                                        Cancelar
-                                    </Button>
-                                    <Button isLoading={guardandoEdicion} showTextWhileLoading onPress={guardarEdicion}>
-                                        Guardar cambios
-                                    </Button>
-                                </div>
+            {/* Panel lateral: editar */}
+            <SlideoutMenu
+                isOpen={edicionAbierta}
+                onOpenChange={(open) => !open && cerrarEdicion()}
+                isDismissable={!guardandoEdicion}
+                dialogLabel="Editar programación"
+                modalClassName="max-w-xl"
+            >
+                {editando && (
+                    <>
+                        <SlideoutMenu.Header onClose={cerrarEdicion} className="flex items-start gap-4 pb-5">
+                            <FeaturedIcon color="brand" theme="light" size="md" icon={Edit01} />
+                            <div className="min-w-0 pr-8">
+                                <h2 className="text-lg font-semibold text-primary">Editar programación</h2>
+                                <p className="truncate text-sm text-tertiary">
+                                    <span className="font-mono">{editando.itemCode}</span> · {editando.itemName}
+                                </p>
                             </div>
-                        )}
-                    </Dialog>
-                </Modal>
-            </ModalOverlay>
+                        </SlideoutMenu.Header>
+                        <SlideoutMenu.Content className="gap-5">
+                            <div className="grid gap-4 sm:grid-cols-2">
+                                <CampoFecha label="Inicio" value={editForm.fechaini} onChange={(v) => setEditForm((f) => ({ ...f, fechaini: v }))} />
+                                <CampoFecha
+                                    label="Fin"
+                                    isInvalid={editForm.fechafin < editForm.fechaini}
+                                    value={editForm.fechafin}
+                                    onChange={(v) => setEditForm((f) => ({ ...f, fechafin: v }))}
+                                />
+                            </div>
+                            <AlcanceSelector
+                                nivel={editNivel}
+                                items={editAlcance}
+                                onNivelChange={setEditNivel}
+                                onItemsChange={setEditAlcance}
+                                ciudades={ciudades}
+                                rutas={rutas}
+                                isInvalid={!!editError && editNivel !== "nacional" && editAlcance.length === 0}
+                            />
+                            {editError && <p className="text-sm text-error-primary">{editError}</p>}
+                        </SlideoutMenu.Content>
+                        <SlideoutMenu.Footer className="flex justify-end gap-3">
+                            <Button color="secondary" isDisabled={guardandoEdicion} onPress={cerrarEdicion}>
+                                Cancelar
+                            </Button>
+                            <Button isLoading={guardandoEdicion} showTextWhileLoading onPress={guardarEdicion}>
+                                Guardar cambios
+                            </Button>
+                        </SlideoutMenu.Footer>
+                    </>
+                )}
+            </SlideoutMenu>
 
             <ConfirmDialog
                 isOpen={!!aEliminar}

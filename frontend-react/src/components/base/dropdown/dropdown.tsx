@@ -164,8 +164,8 @@ const DropdownSeparator = (props: AriaSeparatorProps) => {
 const DropdownDotsButton = (props: AriaButtonProps & RefAttributes<HTMLButtonElement>) => {
     return (
         <AriaButton
+            aria-label="Más acciones"
             {...props}
-            aria-label="Open menu"
             className={(state) =>
                 cx(
                     "cursor-pointer rounded-md text-fg-quaternary outline-focus-ring transition duration-100 ease-linear",

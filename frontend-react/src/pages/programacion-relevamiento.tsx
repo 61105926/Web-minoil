@@ -3,6 +3,7 @@ import { Calendar, Link03, Package } from "@untitledui/icons";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/application/tabs/tabs";
+import { NativeSelect } from "@/components/base/select/select-native";
 import { TabAsignacion } from "@/components/programacion/tab-asignacion";
 import { TabCatalogo } from "@/components/programacion/tab-catalogo";
 import { TabProgramacion } from "@/components/programacion/tab-programacion";
@@ -17,6 +18,7 @@ export default function ProgramacionRelevamiento() {
     const [rutas, setRutas] = useState<Ruta[]>([]);
     const [cargandoCatalogos, setCargandoCatalogos] = useState(true);
     const [cargandoTareas, setCargandoTareas] = useState(false);
+    const [seccion, setSeccion] = useState<string>("asignacion");
 
     const cargarTareas = useCallback(async () => {
         setCargandoTareas(true);
@@ -60,8 +62,20 @@ export default function ProgramacionRelevamiento() {
         <PageContainer>
             <PageHeader title="Programación de relevamiento" description="Competidores, asignaciones y programación de campo." />
 
-            <Tabs className="mt-6">
-                <TabList type="button-border" size="sm" aria-label="Secciones" className="w-full overflow-x-auto sm:w-max">
+            <Tabs className="mt-6" selectedKey={seccion} onSelectionChange={(k) => setSeccion(String(k))}>
+                {/* En pantallas chicas las secciones se eligen con un select nativo. */}
+                <NativeSelect
+                    aria-label="Sección"
+                    className="md:hidden"
+                    value={seccion}
+                    onChange={(e) => setSeccion(e.target.value)}
+                    options={[
+                        { value: "asignacion", label: `Asignación (${asignaciones.length})` },
+                        { value: "programacion", label: `Programación (${tareas.length})` },
+                        { value: "catalogo", label: `Catálogo (${tradeItems.length})` },
+                    ]}
+                />
+                <TabList type="button-border" size="sm" aria-label="Secciones" className="hidden w-max md:flex">
                     <Tab id="asignacion" icon={Link03} badge={asignaciones.length}>
                         Asignación
                     </Tab>
@@ -95,7 +109,7 @@ export default function ProgramacionRelevamiento() {
                     />
                 </TabPanel>
                 <TabPanel id="catalogo" className="mt-6">
-                    <TabCatalogo tradeItems={tradeItems} recargar={cargarTradeItems} />
+                    <TabCatalogo tradeItems={tradeItems} cargando={cargandoCatalogos} recargar={cargarTradeItems} />
                 </TabPanel>
             </Tabs>
         </PageContainer>

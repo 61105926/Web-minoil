@@ -1,13 +1,14 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, Edit01, Hash01, Package, Plus, SearchLg, Trash01 } from "@untitledui/icons";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
-import { BotonesExcel, VistaPreviaExcel, descargarPlantilla, leerExcel } from "@/components/app/importar-excel";
+import { EsqueletoTarjetas } from "@/components/app/esqueleto";
+import { ImportarExcel, descargarPlantilla } from "@/components/app/importar-excel";
+import { MenuAcciones } from "@/components/app/menu-acciones";
 import { Paginacion } from "@/components/app/paginacion";
 import { toast } from "@/components/app/toast";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
-import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import { Input } from "@/components/base/input/input";
 import { FeaturedIcon } from "@/components/foundations/featured-icon/featured-icon";
 import svc, { type TradeItem } from "@/services/categoria-relevamiento.service";
@@ -93,7 +94,13 @@ const Seccion = ({ titulo, opcional, children }: { titulo: string; opcional?: bo
     </section>
 );
 
-export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[]; recargar: () => Promise<void> }) => {
+interface TabCatalogoProps {
+    tradeItems: TradeItem[];
+    cargando?: boolean;
+    recargar: () => Promise<void>;
+}
+
+export const TabCatalogo = ({ tradeItems, cargando, recargar }: TabCatalogoProps) => {
     const [form, setForm] = useState<FormCompetidor>(formVacio);
     const [editando, setEditando] = useState<TradeItem | null>(null);
     const [guardando, setGuardando] = useState(false);
@@ -103,9 +110,6 @@ export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[];
     const [page, setPage] = useState(1);
     const [aEliminar, setAEliminar] = useState<TradeItem | null>(null);
     const [eliminando, setEliminando] = useState(false);
-    const [filasExcel, setFilasExcel] = useState<Record<string, unknown>[] | null>(null);
-    const [importando, setImportando] = useState(false);
-    const [errorExcel, setErrorExcel] = useState("");
     const formRef = useRef<HTMLDivElement>(null);
 
     const filtrados = useMemo(() => {
@@ -173,31 +177,15 @@ export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[];
         }
     };
 
-    const abrirExcel = async (file: File) => {
+    const importar = async (filas: Record<string, unknown>[]) => {
+        const items = filas.map(mapearFila).filter((i) => i.codigo || i.nombre);
+        if (!items.length) throw new Error("Ninguna fila tiene las columnas codigo o Nombre.");
         try {
-            const filas = await leerExcel(file);
-            if (!filas.length) return toast.warning("El archivo no contiene datos");
-            setErrorExcel("");
-            setFilasExcel(filas);
-        } catch {
-            toast.error("No se pudo leer el archivo", "Debe ser .xlsx, .xls o .csv");
-        }
-    };
-
-    const importar = async () => {
-        if (!filasExcel) return;
-        setImportando(true);
-        setErrorExcel("");
-        try {
-            const items = filasExcel.map(mapearFila).filter((i) => i.codigo || i.nombre);
             const r = await svc.importTradeItems(items);
-            setFilasExcel(null);
-            toast.success("Importación completada", `${r.inserted} nuevos, ${r.updated} actualizados`);
             await recargar();
+            return `${r.inserted} nuevos, ${r.updated} actualizados`;
         } catch (e: any) {
-            setErrorExcel(e?.response?.data?.message ?? "Error al importar.");
-        } finally {
-            setImportando(false);
+            throw new Error(e?.response?.data?.message ?? "Error al importar.");
         }
     };
 
@@ -293,8 +281,11 @@ export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[];
                             value={filtro}
                             onChange={setFiltro}
                         />
-                        <BotonesExcel
-                            onArchivo={abrirExcel}
+                        <ImportarExcel
+                            titulo="Importar competidores"
+                            columnas="IdProducto, Nombre, rubro, grupo, subgrupo, clase, subclase, codigo, mercado, Estado, PesoNeto"
+                            onImportar={importar}
+                            onImportado={(resumen) => toast.success("Importación completada", resumen)}
                             onPlantilla={() =>
                                 descargarPlantilla(
                                     "plantilla_competidores.xlsx",
@@ -335,7 +326,9 @@ export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[];
                     </div>
                 </div>
 
-                {filtrados.length === 0 ? (
+                {cargando ? (
+                    <EsqueletoTarjetas />
+                ) : filtrados.length === 0 ? (
                     <div className="rounded-xl bg-primary py-12 shadow-xs ring-1 ring-secondary">
                         <EmptyState size="sm">
                             <EmptyState.Header pattern="none">
@@ -374,10 +367,13 @@ export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[];
                                             <p className="text-sm font-semibold text-primary">{t.nombre}</p>
                                             {t.idProducto && <p className="mt-0.5 font-mono text-xs text-tertiary">ID: {t.idProducto}</p>}
                                         </div>
-                                        <div className="flex shrink-0 gap-0.5">
-                                            <ButtonUtility size="xs" color="tertiary" icon={Edit01} tooltip="Editar" onPress={() => editar(t)} />
-                                            <ButtonUtility size="xs" color="tertiary" icon={Trash01} tooltip="Eliminar" onPress={() => setAEliminar(t)} />
-                                        </div>
+                                        <MenuAcciones
+                                            label={`Acciones de ${t.codigo}`}
+                                            acciones={[
+                                                { id: "editar", label: "Editar", icon: Edit01, onAction: () => editar(t) },
+                                                { id: "eliminar", label: "Eliminar", icon: Trash01, onAction: () => setAEliminar(t) },
+                                            ]}
+                                        />
                                     </div>
                                     <div className="flex flex-col gap-2 border-t border-secondary px-4 py-3">
                                         {t.rubro || t.grupo || t.subgrupo ? (
@@ -423,16 +419,6 @@ export const TabCatalogo = ({ tradeItems, recargar }: { tradeItems: TradeItem[];
                 icon={Trash01}
                 isLoading={eliminando}
                 onConfirm={eliminar}
-            />
-
-            <VistaPreviaExcel
-                filas={filasExcel}
-                titulo="Importar competidores desde Excel"
-                textoConfirmar={`Importar ${filasExcel?.length ?? 0} registros`}
-                error={errorExcel}
-                importando={importando}
-                onClose={() => setFilasExcel(null)}
-                onConfirm={importar}
             />
         </div>
     );

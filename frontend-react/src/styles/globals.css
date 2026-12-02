@@ -68,6 +68,34 @@ input[type="search"]::-webkit-search-cancel-button {
     outline: none;
 }
 
+/*
+ * Colores de gráficos por estado de Reemplazo de cerveza. Validados (contraste, daltonismo) en el orden
+ * pinchado → por vencer → abollado → vencido, en claro y en oscuro. "-ink" es el texto dentro del bloque.
+ */
+:root {
+    --viz-pinchado: #ec4647;
+    --viz-pinchado-ink: #181d27;
+    --viz-por-vencer: #257de0;
+    --viz-por-vencer-ink: #ffffff;
+    --viz-abollado: #f2a600;
+    --viz-abollado-ink: #181d27;
+    --viz-vencido: #6a4ce2;
+    --viz-vencido-ink: #ffffff;
+    --viz-otro: #a4a7ae;
+    --viz-otro-ink: #181d27;
+}
+
+.dark-mode {
+    --viz-pinchado: #eb6263;
+    --viz-por-vencer: #338ced;
+    --viz-por-vencer-ink: #181d27;
+    --viz-abollado: #d28e05;
+    --viz-vencido: #9887ef;
+    --viz-vencido-ink: #181d27;
+    --viz-otro: #717680;
+    --viz-otro-ink: #ffffff;
+}
+
 /* Impresión del documento POP: solo se imprime #pop-documento, aunque esté dentro de un modal. */
 @media print {
     body * {

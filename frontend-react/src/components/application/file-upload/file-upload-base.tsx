@@ -221,14 +221,12 @@ export const FileUploadDropZone = ({
                     />
                     <label htmlFor={id} className="flex cursor-pointer">
                         <Button color="link-color" size="md" isDisabled={isDisabled} onClick={() => inputRef.current?.click()}>
-                            Click to upload <span className="md:hidden">and attach files</span>
+                            Haz clic para elegir <span className="md:hidden">un archivo</span>
                         </Button>
                     </label>
-                    <span className="text-sm max-md:hidden">or drag and drop</span>
+                    <span className="text-sm max-md:hidden">o arrástralo aquí</span>
                 </div>
-                <p className={cx("text-xs transition duration-100 ease-linear", isInvalid && "text-error-primary")}>
-                    {hint || "SVG, PNG, JPG or GIF (max. 800x400px)"}
-                </p>
+                <p className={cx("text-xs transition duration-100 ease-linear", isInvalid && "text-error-primary")}>{hint}</p>
             </div>
         </div>
     );
@@ -282,10 +280,10 @@ export const FileListItemProgressBar = ({ name, size, progress, failed, type, fi
 
                             <div className="flex items-center gap-1">
                                 {isComplete && <CheckCircle className="size-4 stroke-[2.5px] text-fg-success-primary" />}
-                                {isComplete && <p className="text-sm font-medium text-success-primary">Complete</p>}
+                                {isComplete && <p className="text-sm font-medium text-success-primary">Listo</p>}
 
                                 {!isComplete && !failed && <UploadCloud02 className="size-4 stroke-[2.5px] text-fg-quaternary" />}
-                                {!isComplete && !failed && <p className="text-sm font-medium text-quaternary">Uploading...</p>}
+                                {!isComplete && !failed && <p className="text-sm font-medium text-quaternary">Cargando...</p>}
 
                                 {failed && <XCircle className="size-4 text-fg-error-primary" />}
                                 {failed && <p className="text-sm font-medium text-error-primary">Failed</p>}
@@ -293,7 +291,7 @@ export const FileListItemProgressBar = ({ name, size, progress, failed, type, fi
                         </div>
                     </div>
 
-                    <ButtonUtility color="tertiary" tooltip="Delete" icon={Trash01} size="xs" className="-mt-2 -mr-2 self-start" onClick={onDelete} />
+                    <ButtonUtility color="tertiary" tooltip="Quitar" icon={Trash01} size="xs" className="-mt-2 -mr-2 self-start" onClick={onDelete} />
                 </div>
 
                 {!failed && (
@@ -304,7 +302,7 @@ export const FileListItemProgressBar = ({ name, size, progress, failed, type, fi
 
                 {failed && (
                     <Button color="link-destructive" size="sm" onClick={onRetry} className="mt-1.5">
-                        Try again
+                        Intentar de nuevo
                     </Button>
                 )}
             </div>
@@ -342,7 +340,7 @@ export const FileListItemProgressFill = ({ name, size, progress, failed, type, f
                         <p className="truncate text-sm font-medium text-secondary">{name}</p>
 
                         <div className="mt-0.5 flex items-center gap-2">
-                            <p className="text-sm text-tertiary">{failed ? "Upload failed, please try again" : getReadableFileSize(size)}</p>
+                            <p className="text-sm text-tertiary">{failed ? "No se pudo cargar, inténtalo de nuevo" : getReadableFileSize(size)}</p>
 
                             {!failed && (
                                 <>
@@ -360,12 +358,12 @@ export const FileListItemProgressFill = ({ name, size, progress, failed, type, f
 
                     {failed && (
                         <Button color="link-destructive" size="sm" onClick={onRetry} className="mt-1.5">
-                            Try again
+                            Intentar de nuevo
                         </Button>
                     )}
                 </div>
 
-                <ButtonUtility color="tertiary" tooltip="Delete" icon={Trash01} size="xs" className="-mt-2 -mr-2 self-start" onClick={onDelete} />
+                <ButtonUtility color="tertiary" tooltip="Quitar" icon={Trash01} size="xs" className="-mt-2 -mr-2 self-start" onClick={onDelete} />
             </div>
         </motion.li>
     );

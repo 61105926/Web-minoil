@@ -3,10 +3,12 @@ import { getLocalTimeZone, today } from "@internationalized/date";
 import { AlertTriangle, Announcement01, Check, Edit01, Eye, Plus, Printer, SearchLg, Trash01, XClose } from "@untitledui/icons";
 import { CampoFecha } from "@/components/app/campo-fecha";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
+import { MenuAcciones } from "@/components/app/menu-acciones";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
 import { Dialog, Modal, ModalOverlay } from "@/components/application/modals/modal";
+import { SlideoutMenu } from "@/components/application/slideout-menus/slideout-menu";
 import { Table, TableCard } from "@/components/application/table/table";
 import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
@@ -50,7 +52,9 @@ export default function Materiales() {
     const [registros, setRegistros] = useState<RegistroPOP[]>([]);
     const [siguienteNro, setSiguienteNro] = useState(1);
     const [busqueda, setBusqueda] = useState("");
+    // `form` se conserva al cerrar para que el panel no quede vacío durante la animación de salida.
     const [form, setForm] = useState<RegistroPOP | null>(null);
+    const [formAbierto, setFormAbierto] = useState(false);
     const [esEdicion, setEsEdicion] = useState(false);
     const [intento, setIntento] = useState(false);
     const [verReg, setVerReg] = useState<RegistroPOP | null>(null);
@@ -75,13 +79,17 @@ export default function Materiales() {
             razsocial: "",
             lineas: [lineaVacia()],
         });
+        setFormAbierto(true);
     };
 
     const abrirEdicion = (r: RegistroPOP) => {
         setEsEdicion(true);
         setIntento(false);
         setForm(JSON.parse(JSON.stringify(r)));
+        setFormAbierto(true);
     };
+
+    const cerrarForm = () => setFormAbierto(false);
 
     const campo = (k: keyof Omit<RegistroPOP, "nro" | "lineas">) => ({
         value: form?.[k] ?? "",
@@ -103,7 +111,7 @@ export default function Materiales() {
             setSiguienteNro((n) => n + 1);
         }
         toast.success(esEdicion ? `POP #${form.nro} actualizado` : `POP #${siguienteNro} creado`);
-        setForm(null);
+        cerrarForm();
     };
 
     return (
@@ -183,10 +191,15 @@ export default function Materiales() {
                                         </Badge>
                                     </Table.Cell>
                                     <Table.Cell>
-                                        <div className="flex justify-end gap-0.5">
-                                            <ButtonUtility size="xs" color="tertiary" icon={Eye} tooltip="Ver e imprimir" onPress={() => setVerReg(r)} />
-                                            <ButtonUtility size="xs" color="tertiary" icon={Edit01} tooltip="Editar" onPress={() => abrirEdicion(r)} />
-                                            <ButtonUtility size="xs" color="tertiary" icon={Trash01} tooltip="Eliminar" onPress={() => setAEliminar(r)} />
+                                        <div className="flex justify-end">
+                                            <MenuAcciones
+                                                label={`Acciones del POP ${r.nro}`}
+                                                acciones={[
+                                                    { id: "ver", label: "Ver e imprimir", icon: Eye, onAction: () => setVerReg(r) },
+                                                    { id: "editar", label: "Editar", icon: Edit01, onAction: () => abrirEdicion(r) },
+                                                    { id: "eliminar", label: "Eliminar", icon: Trash01, onAction: () => setAEliminar(r) },
+                                                ]}
+                                            />
                                         </div>
                                     </Table.Cell>
                                 </Table.Row>
@@ -196,167 +209,161 @@ export default function Materiales() {
                 )}
             </TableCard.Root>
 
-            {/* Crear / editar */}
-            <ModalOverlay isOpen={!!form} onOpenChange={(open) => !open && setForm(null)} isDismissable>
-                <Modal className="max-w-4xl">
-                    <Dialog aria-label={esEdicion ? "Editar POP" : "Nuevo modelo POP"}>
-                        {form && (
-                            <div className="w-full">
-                                <div className="relative flex items-start gap-4 border-b border-secondary p-5">
-                                    <FeaturedIcon color="brand" theme="light" size="md" icon={Announcement01} />
-                                    <div className="pr-8">
-                                        <h2 className="text-lg font-semibold text-primary">{esEdicion ? `Editar POP #${form.nro}` : "Nuevo modelo POP"}</h2>
-                                        <p className="text-sm text-tertiary">Datos del cliente y materiales entregados.</p>
-                                    </div>
-                                    <CloseButton onPress={() => setForm(null)} size="lg" className="absolute top-3 right-3" />
+            {/* Panel lateral: crear / editar */}
+            <SlideoutMenu
+                isOpen={formAbierto}
+                onOpenChange={(open) => !open && cerrarForm()}
+                isDismissable
+                dialogLabel={esEdicion ? "Editar POP" : "Nuevo modelo POP"}
+                modalClassName="max-w-4xl"
+            >
+                {form && (
+                    <>
+                        <SlideoutMenu.Header onClose={cerrarForm} className="flex items-start gap-4 pb-5">
+                            <FeaturedIcon color="brand" theme="light" size="md" icon={Announcement01} />
+                            <div className="pr-8">
+                                <h2 className="text-lg font-semibold text-primary">{esEdicion ? `Editar POP #${form.nro}` : "Nuevo modelo POP"}</h2>
+                                <p className="text-sm text-tertiary">Datos del cliente y materiales entregados.</p>
+                            </div>
+                        </SlideoutMenu.Header>
+                        <SlideoutMenu.Content className="gap-5">
+                            <div className="grid gap-4 sm:grid-cols-3">
+                                <CampoFecha label="Fecha de contabilización" isRequired value={form.fecha} onChange={(v) => setForm({ ...form, fecha: v })} />
+                                <Input
+                                    label="Ciudad / centro de costo"
+                                    isRequired
+                                    placeholder="Ej: La Paz"
+                                    isInvalid={intento && !form.ciudad.trim()}
+                                    {...campo("ciudad")}
+                                />
+                                <Input label="Canal" placeholder="Ej: Moderno" {...campo("canal")} />
+                                <Input label="NIT" placeholder="NIT del cliente" inputMode="numeric" {...campo("nit")} />
+                                <Input label="Supervisor" placeholder="Nombre del supervisor" {...campo("supervisor")} />
+                                <Input label="Razón social" placeholder="Razón social" {...campo("razsocial")} />
+                            </div>
+
+                            <div className="flex flex-col gap-2">
+                                <div className="flex items-center justify-between">
+                                    <p className="text-sm font-medium text-secondary">Ítems</p>
+                                    <Button
+                                        color="link-color"
+                                        size="sm"
+                                        iconLeading={Plus}
+                                        onPress={() => setForm({ ...form, lineas: [...form.lineas, lineaVacia()] })}
+                                    >
+                                        Agregar ítem
+                                    </Button>
                                 </div>
-
-                                <div className="flex flex-col gap-5 p-5">
-                                    <div className="grid gap-4 sm:grid-cols-3">
-                                        <CampoFecha
-                                            label="Fecha de contabilización"
-                                            isRequired
-                                            value={form.fecha}
-                                            onChange={(v) => setForm({ ...form, fecha: v })}
-                                        />
-                                        <Input
-                                            label="Ciudad / centro de costo"
-                                            isRequired
-                                            placeholder="Ej: La Paz"
-                                            isInvalid={intento && !form.ciudad.trim()}
-                                            {...campo("ciudad")}
-                                        />
-                                        <Input label="Canal" placeholder="Ej: Moderno" {...campo("canal")} />
-                                        <Input label="NIT" placeholder="NIT del cliente" inputMode="numeric" {...campo("nit")} />
-                                        <Input label="Supervisor" placeholder="Nombre del supervisor" {...campo("supervisor")} />
-                                        <Input label="Razón social" placeholder="Razón social" {...campo("razsocial")} />
-                                    </div>
-
-                                    <div className="flex flex-col gap-2">
-                                        <div className="flex items-center justify-between">
-                                            <p className="text-sm font-medium text-secondary">Ítems</p>
-                                            <Button
-                                                color="link-color"
-                                                size="sm"
-                                                iconLeading={Plus}
-                                                onPress={() => setForm({ ...form, lineas: [...form.lineas, lineaVacia()] })}
-                                            >
-                                                Agregar ítem
-                                            </Button>
-                                        </div>
-                                        <div className="overflow-x-auto rounded-lg ring-1 ring-secondary">
-                                            <table className="w-full min-w-[720px] text-sm">
-                                                <thead className="bg-secondary text-xs font-semibold text-quaternary">
-                                                    <tr>
-                                                        <th className="px-2 py-2 text-left">Ítem</th>
-                                                        <th className="px-2 py-2 text-left">Descripción</th>
-                                                        <th className="px-2 py-2 text-left">Cuenta</th>
-                                                        <th className="px-2 py-2 text-left">Nombre cuenta</th>
-                                                        <th className="w-20 px-2 py-2 text-left">Cantidad</th>
-                                                        <th className="px-2 py-2 text-left">Reponedor</th>
-                                                        <th className="w-10" />
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-secondary">
-                                                    {form.lineas.map((l, i) => (
-                                                        <tr key={i}>
-                                                            <td className="w-24 p-1.5">
-                                                                <input
-                                                                    aria-label={`Ítem ${i + 1}`}
-                                                                    className={`${celda} font-mono`}
-                                                                    placeholder="Código"
-                                                                    value={l.item}
-                                                                    onChange={(e) => setLinea(i, "item", e.target.value)}
-                                                                />
-                                                            </td>
-                                                            <td className="p-1.5">
-                                                                <input
-                                                                    aria-label={`Descripción ${i + 1}`}
-                                                                    className={celda}
-                                                                    placeholder="Descripción"
-                                                                    value={l.descripcion}
-                                                                    onChange={(e) => setLinea(i, "descripcion", e.target.value)}
-                                                                />
-                                                            </td>
-                                                            <td className="w-28 p-1.5">
-                                                                <input
-                                                                    aria-label={`Cuenta ${i + 1}`}
-                                                                    className={`${celda} font-mono`}
-                                                                    placeholder="Cuenta"
-                                                                    value={l.cuenta}
-                                                                    onChange={(e) => setLinea(i, "cuenta", e.target.value)}
-                                                                />
-                                                            </td>
-                                                            <td className="p-1.5">
-                                                                <input
-                                                                    aria-label={`Nombre de cuenta ${i + 1}`}
-                                                                    className={celda}
-                                                                    placeholder="Nombre cuenta"
-                                                                    value={l.nombreCuenta}
-                                                                    onChange={(e) => setLinea(i, "nombreCuenta", e.target.value)}
-                                                                />
-                                                            </td>
-                                                            <td className="p-1.5">
-                                                                <input
-                                                                    aria-label={`Cantidad ${i + 1}`}
-                                                                    className={`${celda} text-center`}
-                                                                    inputMode="numeric"
-                                                                    placeholder="0"
-                                                                    value={l.cantidad}
-                                                                    onChange={(e) => setLinea(i, "cantidad", e.target.value)}
-                                                                />
-                                                            </td>
-                                                            <td className="p-1.5">
-                                                                <input
-                                                                    aria-label={`Reponedor ${i + 1}`}
-                                                                    className={celda}
-                                                                    placeholder="Reponedor"
-                                                                    value={l.reponedor}
-                                                                    onChange={(e) => setLinea(i, "reponedor", e.target.value)}
-                                                                />
-                                                            </td>
-                                                            <td className="p-1.5 text-center">
-                                                                <ButtonUtility
-                                                                    size="xs"
-                                                                    color="tertiary"
-                                                                    icon={XClose}
-                                                                    tooltip="Quitar ítem"
-                                                                    onPress={() => setForm({ ...form, lineas: form.lineas.filter((_, j) => j !== i) })}
-                                                                />
-                                                            </td>
-                                                        </tr>
-                                                    ))}
-                                                    {form.lineas.length === 0 && (
-                                                        <tr>
-                                                            <td colSpan={7} className="px-4 py-6 text-center text-sm text-tertiary">
-                                                                Sin ítems. Usa “Agregar ítem”.
-                                                            </td>
-                                                        </tr>
-                                                    )}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="flex flex-col-reverse items-stretch gap-3 border-t border-secondary p-4 sm:flex-row sm:items-center sm:justify-between">
-                                    <p className="text-sm text-error-primary">
-                                        {intento && (!form.fecha || !form.ciudad.trim()) ? "Completa la fecha y la ciudad." : ""}
-                                    </p>
-                                    <div className="flex gap-3">
-                                        <Button color="secondary" onPress={() => setForm(null)}>
-                                            Cancelar
-                                        </Button>
-                                        <Button iconLeading={Check} onPress={guardar}>
-                                            {esEdicion ? "Guardar cambios" : "Crear POP"}
-                                        </Button>
-                                    </div>
+                                <div className="overflow-x-auto rounded-lg ring-1 ring-secondary">
+                                    <table className="w-full min-w-[720px] text-sm">
+                                        <thead className="bg-secondary text-xs font-semibold text-quaternary">
+                                            <tr>
+                                                <th className="px-2 py-2 text-left">Ítem</th>
+                                                <th className="px-2 py-2 text-left">Descripción</th>
+                                                <th className="px-2 py-2 text-left">Cuenta</th>
+                                                <th className="px-2 py-2 text-left">Nombre cuenta</th>
+                                                <th className="w-20 px-2 py-2 text-left">Cantidad</th>
+                                                <th className="px-2 py-2 text-left">Reponedor</th>
+                                                <th className="w-10" />
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-secondary">
+                                            {form.lineas.map((l, i) => (
+                                                <tr key={i}>
+                                                    <td className="w-24 p-1.5">
+                                                        <input
+                                                            aria-label={`Ítem ${i + 1}`}
+                                                            className={`${celda} font-mono`}
+                                                            placeholder="Código"
+                                                            value={l.item}
+                                                            onChange={(e) => setLinea(i, "item", e.target.value)}
+                                                        />
+                                                    </td>
+                                                    <td className="p-1.5">
+                                                        <input
+                                                            aria-label={`Descripción ${i + 1}`}
+                                                            className={celda}
+                                                            placeholder="Descripción"
+                                                            value={l.descripcion}
+                                                            onChange={(e) => setLinea(i, "descripcion", e.target.value)}
+                                                        />
+                                                    </td>
+                                                    <td className="w-28 p-1.5">
+                                                        <input
+                                                            aria-label={`Cuenta ${i + 1}`}
+                                                            className={`${celda} font-mono`}
+                                                            placeholder="Cuenta"
+                                                            value={l.cuenta}
+                                                            onChange={(e) => setLinea(i, "cuenta", e.target.value)}
+                                                        />
+                                                    </td>
+                                                    <td className="p-1.5">
+                                                        <input
+                                                            aria-label={`Nombre de cuenta ${i + 1}`}
+                                                            className={celda}
+                                                            placeholder="Nombre cuenta"
+                                                            value={l.nombreCuenta}
+                                                            onChange={(e) => setLinea(i, "nombreCuenta", e.target.value)}
+                                                        />
+                                                    </td>
+                                                    <td className="p-1.5">
+                                                        <input
+                                                            aria-label={`Cantidad ${i + 1}`}
+                                                            className={`${celda} text-center`}
+                                                            inputMode="numeric"
+                                                            placeholder="0"
+                                                            value={l.cantidad}
+                                                            onChange={(e) => setLinea(i, "cantidad", e.target.value)}
+                                                        />
+                                                    </td>
+                                                    <td className="p-1.5">
+                                                        <input
+                                                            aria-label={`Reponedor ${i + 1}`}
+                                                            className={celda}
+                                                            placeholder="Reponedor"
+                                                            value={l.reponedor}
+                                                            onChange={(e) => setLinea(i, "reponedor", e.target.value)}
+                                                        />
+                                                    </td>
+                                                    <td className="p-1.5 text-center">
+                                                        <ButtonUtility
+                                                            size="xs"
+                                                            color="tertiary"
+                                                            icon={XClose}
+                                                            tooltip="Quitar ítem"
+                                                            onPress={() => setForm({ ...form, lineas: form.lineas.filter((_, j) => j !== i) })}
+                                                        />
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                            {form.lineas.length === 0 && (
+                                                <tr>
+                                                    <td colSpan={7} className="px-4 py-6 text-center text-sm text-tertiary">
+                                                        Sin ítems. Usa “Agregar ítem”.
+                                                    </td>
+                                                </tr>
+                                            )}
+                                        </tbody>
+                                    </table>
                                 </div>
                             </div>
-                        )}
-                    </Dialog>
-                </Modal>
-            </ModalOverlay>
+                        </SlideoutMenu.Content>
+                        <SlideoutMenu.Footer className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <p className="text-sm text-error-primary">
+                                {intento && (!form.fecha || !form.ciudad.trim()) ? "Completa la fecha y la ciudad." : ""}
+                            </p>
+                            <div className="flex gap-3">
+                                <Button color="secondary" onPress={cerrarForm}>
+                                    Cancelar
+                                </Button>
+                                <Button iconLeading={Check} onPress={guardar}>
+                                    {esEdicion ? "Guardar cambios" : "Crear POP"}
+                                </Button>
+                            </div>
+                        </SlideoutMenu.Footer>
+                    </>
+                )}
+            </SlideoutMenu>
 
             {/* Ver / imprimir */}
             <ModalOverlay isOpen={!!verReg} onOpenChange={(open) => !open && setVerReg(null)} isDismissable>
