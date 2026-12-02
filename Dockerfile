@@ -1,21 +1,24 @@
 # Multi-stage build para optimizar el tamaño de la imagen
 
-# Stage 1: Build del frontend
-FROM node:20-alpine AS frontend-builder
+# Stage 1: Build del frontend (React + Untitled UI; Vite 8 requiere Node >= 20.19)
+FROM node:22-alpine AS frontend-builder
 
 WORKDIR /app
 
 # Crear estructura de directorios para que el frontend pueda compilar a ../backend/public
 RUN mkdir -p backend/public
 
-# Copiar archivos de dependencias del frontend (incluyendo package-lock.json)
-COPY frontend/package*.json ./frontend/
-COPY frontend/package-lock.json ./frontend/
-WORKDIR /app/frontend
+# Token público de Mapbox para el mapa de Distribuidores (se pasa como build arg en Coolify).
+ARG VITE_MAPBOX_TOKEN=""
+ENV VITE_MAPBOX_TOKEN=$VITE_MAPBOX_TOKEN
+
+# Copiar archivos de dependencias del frontend
+COPY frontend-react/package.json frontend-react/package-lock.json ./frontend-react/
+WORKDIR /app/frontend-react
 RUN npm ci
 
 # Copiar código del frontend y compilar
-COPY frontend/ .
+COPY frontend-react/ .
 # El frontend compila a ../backend/public según vite.config.ts
 RUN npm run build
 
