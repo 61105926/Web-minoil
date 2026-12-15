@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
 import authService from "@/services/auth.service";
+import { rutaInicio } from "@/utils/perfil-vehiculo";
 
 /** Retorno de Keycloak: intercambia el código por el token y entra a la app. */
 export const Callback = () => {
@@ -27,7 +28,7 @@ export const Callback = () => {
 
         authService
             .handleCallback(code, state)
-            .then(() => navigate("/relevamiento-impostor", { replace: true }))
+            .then(() => navigate(rutaInicio(), { replace: true }))
             .catch(() => volver("No se pudo completar el inicio de sesión. Redirigiendo..."));
     }, [navigate]);
 

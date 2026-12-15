@@ -21,6 +21,7 @@ import { SurveyModule } from './survey/survey.module';
 import { VacacionesModule } from './vacaciones/vacaciones.module';
 import { LegacyApiModule } from './legacy-api/legacy-api.module';
 import { NotaDespachoModule } from './nota-despacho/nota-despacho.module';
+import { ControlVehiculoModule } from './control-vehiculo/control-vehiculo.module';
 
 @Module({
   imports: [
@@ -55,6 +56,7 @@ import { NotaDespachoModule } from './nota-despacho/nota-despacho.module';
     RutasModule,
     EntregasModule,
     RelevamientoModule,
+    ControlVehiculoModule,
     SpaModule, // Importar al final para que se registre después de los demás controladores
   ],
 })

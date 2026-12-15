@@ -35,6 +35,7 @@ src/
 │   ├── impostor/          Conteo de Relevamiento de Impostor
 │   ├── programacion/      Pestañas de Programación de relevamiento
 │   ├── distribuidores/    Clase que maneja el mapa de Mapbox
+│   ├── control-vehiculo/  Formulario del chofer (placa, km, combustible, foto) y visor de fotos
 │   ├── base/              Componentes de Untitled UI (botón, campos, select, badge...)
 │   ├── application/       Componentes de Untitled UI (tabla, modal, pestañas, calendario...)
 │   └── foundations/       Íconos destacados, logos y otros de Untitled UI
@@ -58,3 +59,22 @@ src/
 - Fechas en hora local (`today(getLocalTimeZone())`), nunca `toISOString()` para "hoy".
 - Archivos en kebab-case e imports de `react-aria-components` con prefijo `Aria*` (ver `CLAUDE.md`).
 - Modo oscuro: clase `dark-mode` en `<html>`, manejada por `ThemeProvider`.
+
+## Control de vehículo
+
+Solo lo ven los choferes y los jefes de distribución, según el atributo `cargo` de Keycloak
+(regla en `utils/perfil-vehiculo.ts`, repetida en `backend/src/control-vehiculo/perfil.ts`, que es la que protege los datos).
+El chofer registra placa, kilometraje, nivel de combustible (1 a 5) y una foto, y ve sus últimos 10 registros;
+el jefe ve los de todos por rango de fechas y también puede registrar. La foto se comprime en el navegador
+(lado mayor 1600 px, menos de ~900 KB) y el servidor acepta hasta 2 MB. La foto se guarda en MinIO
+(bucket `webminoil`, carpeta `control-vehiculo/AAAA/MM/DD/`) y HANA solo guarda su ruta; el navegador
+la pide al backend, que revisa el permiso y la lee del bucket.
+
+Para que funcione hace falta, una sola vez:
+
+1. Crear la tabla en HANA con `backend/sql/control-vehiculo.sql`.
+2. En Keycloak, cliente `minoil-client`: agregar un mapper **User Attribute** con atributo `cargo`,
+   nombre del claim `cargo` y "Add to access token" activado. Sin él, el token no trae el cargo y nadie ve el módulo.
+3. En el `.env` del backend: `MINIO_URL=https://s3.minoil.com.bo` (la API S3, no la consola),
+   `MINIO_BUCKET=webminoil` y una access key con su secret (`MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`)
+   con permiso de leer, escribir y borrar en ese bucket. Ver `backend/.env.example`.

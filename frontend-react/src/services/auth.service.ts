@@ -44,6 +44,17 @@ function getRedirectUri(): string {
 const AUTH_KEYS = ["token", "refresh_token", "user"];
 const clearSession = () => AUTH_KEYS.forEach((k) => localStorage.removeItem(k));
 
+/** Contenido (payload) de un JWT. Decodifica base64url como UTF-8: con atob() solo, "Distribución" llega roto. */
+function leerPayload(token: string): Record<string, any> | null {
+    try {
+        const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        const bytes = Uint8Array.from(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+        return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+        return null;
+    }
+}
+
 class AuthService {
     /** Redirige a Keycloak (login + password reset nativo) */
     async startLogin(): Promise<void> {
@@ -88,7 +99,7 @@ class AuthService {
         });
 
         const { access_token, refresh_token } = res.data;
-        const payload = JSON.parse(atob(access_token.split(".")[1]));
+        const payload = leerPayload(access_token) ?? {};
 
         localStorage.setItem("token", access_token);
         if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
@@ -122,6 +133,12 @@ class AuthService {
     getUser() {
         const u = localStorage.getItem("user");
         return u ? JSON.parse(u) : null;
+    }
+    /** Cargo del usuario (atributo de Keycloak que llega en el token gracias al mapper "cargo" del cliente). */
+    getCargo(): string | null {
+        const token = this.getToken();
+        const cargo = token ? leerPayload(token)?.cargo : null;
+        return typeof cargo === "string" ? cargo : null;
     }
     isAuthenticated(): boolean {
         return !!this.getToken();

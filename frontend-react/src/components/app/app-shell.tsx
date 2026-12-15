@@ -2,6 +2,7 @@ import { type PropsWithChildren, useEffect, useState } from "react";
 import {
     Announcement01,
     CalendarCheck01,
+    Car01,
     ChevronSelectorVertical,
     X as CloseIcon,
     LayoutLeft,
@@ -33,14 +34,29 @@ import { Tooltip } from "@/components/base/tooltip/tooltip";
 import { useTheme } from "@/providers/theme-provider";
 import authService from "@/services/auth.service";
 import { cx } from "@/utils/cx";
+import { perfilVehiculoActual } from "@/utils/perfil-vehiculo";
 
-export const NAV_ITEMS: (NavItemType & { icon: NonNullable<NavItemType["icon"]>; href: string })[] = [
+type ItemMenu = NavItemType & {
+    icon: NonNullable<NavItemType["icon"]>;
+    href: string;
+    /** Solo para choferes y jefes de distribución (según el cargo del token). */
+    soloPerfilVehiculo?: boolean;
+};
+
+export const NAV_ITEMS: ItemMenu[] = [
     { label: "Relevamiento de Impostor", href: "/relevamiento-impostor", icon: PackageSearch },
     { label: "Reemplazo de cerveza", href: "/reemplazo-cerveza", icon: RefreshCw05 },
     { label: "Programación Relevamiento", href: "/programacion-relevamiento", icon: CalendarCheck01 },
     { label: "Materiales POP", href: "/materiales", icon: Announcement01 },
     { label: "Distribuidores", href: "/distribuidores", icon: Truck01 },
+    { label: "Control de vehículo", href: "/control-vehiculo", icon: Car01, soloPerfilVehiculo: true },
 ];
+
+/** Módulos que ve el usuario actual. */
+const itemsVisibles = () => {
+    const conPerfil = perfilVehiculoActual() !== null;
+    return NAV_ITEMS.filter((item) => !item.soloPerfilVehiculo || conPerfil);
+};
 
 const ANCHO = 280;
 const ANCHO_COLAPSADO = 68;
@@ -135,7 +151,7 @@ const MenuCuenta = ({ colapsado }: { colapsado?: boolean }) => {
 };
 
 /** Enlace de solo ícono con el nombre en un tooltip (menú minimizado). Navega dentro de la app. */
-const EnlaceIcono = ({ item, actual }: { item: (typeof NAV_ITEMS)[number]; actual: boolean }) => (
+const EnlaceIcono = ({ item, actual }: { item: ItemMenu; actual: boolean }) => (
     <Tooltip title={item.label} placement="right">
         <AriaLink
             href={item.href}
@@ -154,45 +170,48 @@ const EnlaceIcono = ({ item, actual }: { item: (typeof NAV_ITEMS)[number]; actua
     </Tooltip>
 );
 
-const ContenidoMenu = ({ activeUrl, colapsado, onColapsar }: { activeUrl: string; colapsado: boolean; onColapsar?: () => void }) => (
-    <aside
-        style={{ width: colapsado ? ANCHO_COLAPSADO : undefined }}
-        className={cx(
-            "flex h-full max-w-full flex-col justify-between overflow-x-hidden overflow-y-auto border-secondary bg-primary pt-4 transition-[width] duration-200 ease-out md:border-r lg:pt-5",
-            !colapsado && "w-full lg:w-70",
-        )}
-    >
-        <div className={cx("flex items-center gap-2", colapsado ? "flex-col px-3" : "justify-between px-4 lg:px-5")}>
-            {colapsado ? <img src="/favicon.png" alt="Minoil S.A." className="size-8 rounded-md" /> : <MinoilLogo />}
-            {onColapsar && (
-                <ButtonUtility
-                    size="sm"
-                    color="tertiary"
-                    icon={LayoutLeft}
-                    tooltip={colapsado ? "Expandir menú" : "Minimizar menú"}
-                    tooltipPlacement={colapsado ? "right" : "bottom"}
-                    onPress={onColapsar}
-                />
+const ContenidoMenu = ({ activeUrl, colapsado, onColapsar }: { activeUrl: string; colapsado: boolean; onColapsar?: () => void }) => {
+    const items = itemsVisibles();
+    return (
+        <aside
+            style={{ width: colapsado ? ANCHO_COLAPSADO : undefined }}
+            className={cx(
+                "flex h-full max-w-full flex-col justify-between overflow-x-hidden overflow-y-auto border-secondary bg-primary pt-4 transition-[width] duration-200 ease-out md:border-r lg:pt-5",
+                !colapsado && "w-full lg:w-70",
             )}
-        </div>
+        >
+            <div className={cx("flex items-center gap-2", colapsado ? "flex-col px-3" : "justify-between px-4 lg:px-5")}>
+                {colapsado ? <img src="/favicon.png" alt="Minoil S.A." className="size-8 rounded-md" /> : <MinoilLogo />}
+                {onColapsar && (
+                    <ButtonUtility
+                        size="sm"
+                        color="tertiary"
+                        icon={LayoutLeft}
+                        tooltip={colapsado ? "Expandir menú" : "Minimizar menú"}
+                        tooltipPlacement={colapsado ? "right" : "bottom"}
+                        onPress={onColapsar}
+                    />
+                )}
+            </div>
 
-        {colapsado ? (
-            <ul className="mt-5 flex flex-col items-center gap-0.5 px-3">
-                {NAV_ITEMS.map((item) => (
-                    <li key={item.href}>
-                        <EnlaceIcono item={item} actual={activeUrl === item.href} />
-                    </li>
-                ))}
-            </ul>
-        ) : (
-            <NavList activeUrl={activeUrl} items={NAV_ITEMS} />
-        )}
+            {colapsado ? (
+                <ul className="mt-5 flex flex-col items-center gap-0.5 px-3">
+                    {items.map((item) => (
+                        <li key={item.href}>
+                            <EnlaceIcono item={item} actual={activeUrl === item.href} />
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <NavList activeUrl={activeUrl} items={items} />
+            )}
 
-        <div className={cx("mt-auto py-4 lg:py-5", colapsado ? "px-2" : "px-4")}>
-            <MenuCuenta colapsado={colapsado} />
-        </div>
-    </aside>
-);
+            <div className={cx("mt-auto py-4 lg:py-5", colapsado ? "px-2" : "px-4")}>
+                <MenuCuenta colapsado={colapsado} />
+            </div>
+        </aside>
+    );
+};
 
 /** Cabecera con menú desplegable para pantallas chicas; se cierra al navegar. */
 const CabeceraMovil = ({ activeUrl }: { activeUrl: string }) => {
