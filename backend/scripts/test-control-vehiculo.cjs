@@ -187,7 +187,9 @@ test('si HANA falla después de subir la foto, la foto se borra del bucket', asy
 
 test('validaciones del registro', async () => {
   const casos = [
-    [{ placa: '12' }, /placa/],
+    [{ placa: '12' }, /placa de la lista/],
+    [{ placa: '9999ZZZ' }, /placa de la lista/],
+    [{ placa: null }, /placa de la lista/],
     [{ kilometraje: '12.345' }, /kilometraje/],
     [{ kilometraje: '' }, /kilometraje/],
     [{ nivelCombustible: '6' }, /combustible/],
@@ -206,6 +208,17 @@ test('validaciones del registro', async () => {
   }
   const grande = Buffer.concat([JPEG, Buffer.alloc(2 * 1024 * 1024)]);
   assert.equal((await pedir('/registros', { tk: CHOFER, method: 'POST', body: formulario({ foto: grande }) })).status, 413);
+});
+
+test('la lista de placas solo la ven choferes y jefes', async () => {
+  const res = await pedir('/placas', { tk: CHOFER });
+  assert.equal(res.status, 200);
+  const placas = await res.json();
+  assert.equal(placas.length, 11);
+  assert.equal(placas[0], '1393HEN');
+  assert.ok(placas.every((p) => /^[A-Z0-9]+$/.test(p)));
+  assert.equal((await pedir('/placas', { tk: JEFE })).status, 200);
+  assert.equal((await pedir('/placas', { tk: token({ cargo: 'Aux. De Auditoria' }) })).status, 403);
 });
 
 test('el chofer ve solo sus últimos 10; las fechas vuelven en ISO UTC', async () => {

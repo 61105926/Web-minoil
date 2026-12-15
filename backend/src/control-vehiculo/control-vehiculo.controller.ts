@@ -3,6 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ControlVehiculoService, FOTO_MAX_BYTES, type FotoSubida, type UsuarioVehiculo } from './control-vehiculo.service';
 import { PerfilVehiculoGuard } from './perfil-vehiculo.guard';
+import { PLACAS } from './placas';
 
 const usuarioDe = (req: any): UsuarioVehiculo => ({
   username: req.user.username,
@@ -17,6 +18,12 @@ const usuarioDe = (req: any): UsuarioVehiculo => ({
 @UseGuards(JwtAuthGuard, PerfilVehiculoGuard)
 export class ControlVehiculoController {
   constructor(@Inject(ControlVehiculoService) private readonly service: ControlVehiculoService) {}
+
+  @Get('placas')
+  @Header('Cache-Control', 'no-store')
+  placas() {
+    return PLACAS;
+  }
 
   @Get('registros')
   @Header('Cache-Control', 'no-store')

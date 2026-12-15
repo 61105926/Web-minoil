@@ -21,6 +21,20 @@ export interface NuevoRegistroVehiculo {
 }
 
 class ControlVehiculoService {
+    private placasPendientes: Promise<string[]> | null = null;
+
+    /** Placas habilitadas (la lista vive en el backend). Se piden una vez por sesión; si falla, se reintenta en la próxima llamada. */
+    placas(): Promise<string[]> {
+        this.placasPendientes ??= authService.http
+            .get<string[]>("/control-vehiculo/placas")
+            .then(({ data }) => data)
+            .catch((e) => {
+                this.placasPendientes = null;
+                throw e;
+            });
+        return this.placasPendientes;
+    }
+
     /** Chofer: sus últimos registros. Jefe de distribución: todos los del rango (AAAA-MM-DD, días de Bolivia). */
     async listar(rango?: { desde: string; hasta: string }): Promise<RegistroVehiculo[]> {
         const { data } = await authService.http.get<RegistroVehiculo[]>("/control-vehiculo/registros", { params: rango });

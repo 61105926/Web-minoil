@@ -64,11 +64,12 @@ src/
 
 Solo lo ven los choferes y los jefes de distribución, según el atributo `cargo` de Keycloak
 (regla en `utils/perfil-vehiculo.ts`, repetida en `backend/src/control-vehiculo/perfil.ts`, que es la que protege los datos).
-El chofer registra placa, kilometraje, nivel de combustible (1 a 5) y una foto, y ve sus últimos 10 registros;
+El chofer elige la placa de una lista, registra kilometraje, nivel de combustible (1 a 5) y una foto, y ve sus últimos 10 registros;
 el jefe ve los de todos por rango de fechas y también puede registrar. La foto se comprime en el navegador
 (lado mayor 1600 px, menos de ~900 KB) y el servidor acepta hasta 2 MB. La foto se guarda en MinIO
 (bucket `webminoil`, carpeta `control-vehiculo/AAAA/MM/DD/`) y HANA solo guarda su ruta; el navegador
-la pide al backend, que revisa el permiso y la lee del bucket.
+la pide al backend, que revisa el permiso y la lee del bucket. Las placas habilitadas están en
+`backend/src/control-vehiculo/placas.ts`: para sumar o quitar un vehículo se edita esa lista y se despliega el backend.
 
 Para que funcione hace falta, una sola vez:
 

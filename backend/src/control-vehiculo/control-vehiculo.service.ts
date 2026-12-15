@@ -4,6 +4,7 @@ import type { Readable } from 'stream';
 import { DatabaseService } from '../database/database.service';
 import { MinioService, ObjetoNoEncontrado } from '../minio/minio.service';
 import { PerfilVehiculo } from './perfil';
+import { PLACAS } from './placas';
 
 export const FOTO_MAX_BYTES = 2 * 1024 * 1024;
 const TABLA = '"MINOILDES"."CONTROL_VEHICULO"';
@@ -63,9 +64,7 @@ export function normalizarPlaca(valor: unknown): string {
 
 export function validarRegistro(body: Record<string, unknown>, foto: FotoSubida | undefined): DatosRegistro {
   const placa = normalizarPlaca(body.placa);
-  if (!/^[A-Z0-9]{5,8}$/.test(placa)) {
-    throw new BadRequestException('La placa no es válida. Escríbela sin espacios, por ejemplo 1393HEN.');
-  }
+  if (!PLACAS.includes(placa)) throw new BadRequestException('Elige una placa de la lista.');
 
   const km = String(body.kilometraje ?? '').trim();
   if (!/^\d{1,7}$/.test(km)) {
