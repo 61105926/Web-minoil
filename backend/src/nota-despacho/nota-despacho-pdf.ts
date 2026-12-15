@@ -199,12 +199,33 @@ export function renderNotaDespachoPdf(cab: NotaDespachoCabecera, lineas: NotaDes
   text('Almacen', left, yPie + 5.5, { size: 10 });
   text(String(cab.Almacen ?? ''), vx, yPie + 5, { size: 9 });
 
+  // Firmas al pie de la última página (en una nueva si el detalle llega hasta abajo).
+  // La línea de firma va a 20 mm del borde; arriba se dejan ~18 mm libres para firmar y sellar.
+  const yFirma = H - 20;
+  if (yPie + 5.5 > yFirma - 18) {
+    doc.addPage();
+    titulo(true);
+  }
+  const anchoFirma = 58;
+  const espacio = (right - left - anchoFirma * 3) / 2;
+  const firmas = ['Revisado Secretario Almacen', 'Entregado Por Despacho', 'Recibido Por Chofer'];
+  doc.setLineWidth(0.3);
+  firmas.forEach((rol, i) => {
+    const x = left + i * (anchoFirma + espacio);
+    doc.line(x, yFirma, x + anchoFirma, yFirma);
+    text(rol, x, yFirma + 4.5, { size: 9 });
+    text('Nombre:', x, yFirma + 11, { size: 9 });
+    doc.setLineDashPattern([0.4, 0.8], 0);
+    doc.line(x + 14, yFirma + 11.3, x + anchoFirma, yFirma + 11.3);
+    doc.setLineDashPattern([], 0);
+  });
+
   // Numeración
   const paginas = doc.getNumberOfPages();
   if (paginas > 1) {
     for (let p = 1; p <= paginas; p++) {
       doc.setPage(p);
-      text(`Página ${p} de ${paginas}`, right, H - 6, { size: 7.5, align: 'right' });
+      text(`Página ${p} de ${paginas}`, right - 10, 20, { size: 7.5, align: 'center' });
     }
   }
 

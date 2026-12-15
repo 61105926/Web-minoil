@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 require('reflect-metadata');
 const { enLetras, montoEnLetras, fecha, monto, renderNotaDespachoPdf } = require('../dist/nota-despacho/nota-despacho-pdf');
-const { NotaDespachoService, validarCuf } = require('../dist/nota-despacho/nota-despacho.service');
+const { NotaDespachoService, validarCuf, numeroFacturaDesdeCuf } = require('../dist/nota-despacho/nota-despacho.service');
 
 const status = code => error => error.getStatus() === code;
 const CUF = '45D01BCA8AFCF8883B2103AE28D34EBE70AC1BF10132565D77E54BF74';
@@ -60,4 +60,17 @@ test('genera un PDF de varias páginas', () => {
     Direccion: 'CALLE '.repeat(40), SlpCode: 1, SlpName: 'V', TransId: 9, Pedido: '7', NroFactura: 1, U_NIT: '1',
     SaldoVencido: 0, DiscSumFC: 0, Almacen: 'ALM', Vencimiento: '2026-11-30' }, lineas);
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+});
+
+test('número de factura leído del CUF (con dígito verificador)', () => {
+  assert.equal(numeroFacturaDesdeCuf(CUF), 11880);
+  assert.equal(numeroFacturaDesdeCuf('45D01BCA8AFC4DE6B315954A1AC39728BC50884253622C06CD977AF74'), 9709);
+  assert.equal(numeroFacturaDesdeCuf('FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF'), null);
+});
+
+test('Nro. Fact: usa U_NRO_FAC y, si viene en 0, el del CUF', async () => {
+  const svc = nro => new NotaDespachoService({ query: async (sql, params) => params.length === 1 ? [{ DocNum: 1, NroFactura: nro }] : [] });
+  assert.equal((await svc('0').obtener(CUF)).cabecera.NroFactura, 11880);
+  assert.equal((await svc(null).obtener(CUF)).cabecera.NroFactura, 11880);
+  assert.equal((await svc('14610').obtener(CUF)).cabecera.NroFactura, '14610');
 });

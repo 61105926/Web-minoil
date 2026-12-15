@@ -98,6 +98,37 @@ export function validarCuf(cuf: unknown): string {
   return value;
 }
 
+/** Dígito verificador módulo 11 del SIAT (pesos 2..9 de derecha a izquierda). */
+function modulo11(digitos: string): number {
+  let suma = 0;
+  let peso = 2;
+  for (let i = digitos.length - 1; i >= 0; i--) {
+    suma += Number(digitos[i]) * peso;
+    peso = peso < 9 ? peso + 1 : 2;
+  }
+  const dv = 11 - (suma % 11);
+  return dv === 11 ? 0 : dv === 10 ? 1 : dv;
+}
+
+/**
+ * Número de factura codificado en el CUF. El CUF empieza con, en hexadecimal, 54 dígitos:
+ * NIT(13) fecha(17) sucursal(4) modalidad(1) emisión(1) tipo(1) sector(2) NÚMERO(10) punto venta(4) DV(1);
+ * luego viene el código de control. Se prueba cada largo de prefijo y solo se acepta el que
+ * cumple el dígito verificador y trae una fecha válida. Devuelve null si no se puede leer.
+ */
+export function numeroFacturaDesdeCuf(cuf: string): number | null {
+  for (let n = 30; n <= Math.min(cuf.length, 60); n++) {
+    const decimal = BigInt(`0x${cuf.slice(0, n)}`).toString();
+    if (decimal.length > 54) break;
+    const d = decimal.padStart(54, '0');
+    if (!/^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])/.test(d.slice(13, 21))) continue;
+    if (modulo11(d.slice(0, 53)) !== Number(d[53])) continue;
+    const numero = Number(d.slice(39, 49));
+    return numero > 0 ? numero : null;
+  }
+  return null;
+}
+
 @Injectable()
 export class NotaDespachoService {
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
@@ -116,6 +147,8 @@ export class NotaDespachoService {
     const cuf = validarCuf(cufInput);
     const [cabecera] = await this.query<NotaDespachoCabecera>(SQL_CABECERA, [cuf], 'cabecera');
     if (!cabecera) throw new NotFoundException('No se encontró una factura con ese CUF.');
+    // U_NRO_FAC suele venir vacío: en ese caso el número se toma del propio CUF.
+    if (!Number(cabecera.NroFactura)) cabecera.NroFactura = numeroFacturaDesdeCuf(cuf) ?? cabecera.NroFactura;
 
     const lineas = await this.query<NotaDespachoLinea>(SQL_DETALLE, [cuf, cuf], 'detalle');
     // Primero el pedido y luego las bonificaciones, cada grupo en el orden de la factura.
