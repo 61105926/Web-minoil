@@ -60,12 +60,40 @@ src/
 - Archivos en kebab-case e imports de `react-aria-components` con prefijo `Aria*` (ver `CLAUDE.md`).
 - Modo oscuro: clase `dark-mode` en `<html>`, manejada por `ThemeProvider`.
 
+## Permisos (qué módulos ve cada cargo)
+
+La pantalla **Permisos** (`/permisos`) es una tabla de cargos × módulos: se marca qué módulos ve cada cargo y,
+aparte, se pueden dar módulos extra a una persona (excepciones). Los cargos salen de SAP (procedimiento
+`R030EncuestadetrabajoDev`, la misma fuente que la sincronización con Keycloak) y se comparan sin mayúsculas ni tildes.
+El backend arma los módulos de cada usuario (`GET /permisos/mios`, `backend/src/permisos/`) y la web usa eso
+para el menú, las rutas y la pantalla de inicio. Un módulo que no tiene no le aparece en el menú y, si abre su
+dirección, ve "No tienes acceso"; un cargo sin módulos ve "Aún no tienes módulos asignados".
+
+- **Modo inicial:** mientras las tablas estén vacías (o no existan) rigen los permisos de siempre: el chofer solo
+  Control de vehículo, el jefe de distribución Distribuidores y Control de vehículo, y el resto todo menos Control
+  de vehículo. La pantalla los muestra así; al guardar por primera vez empiezan a regir las tablas.
+- **Quién administra:** quien tenga el módulo Permisos y los usuarios de `PERMISOS_ADMINS` en el `.env` del backend
+  (varios separados por coma: `PERMISOS_ADMINS=jperez,mrojas`). Cambiar esa lista requiere reiniciar el backend;
+  dar el módulo Permisos a un cargo o una excepción desde la pantalla, no.
+- **Los cambios llegan solos:** la web vuelve a pedir los permisos cada 30 s mientras la pestaña está a la vista,
+  al volver a la pestaña y cuando una API responde 403. Si a alguien le quitan un módulo que tiene abierto, pasa a
+  ver "No tienes acceso" sin recargar.
+- **Ver como:** en la pantalla de Permisos muestra el menú y la pantalla de inicio que tendría un cargo o una
+  persona (con sus excepciones), incluidos los cambios todavía sin guardar.
+- **APIs protegidas:** las de la web de cada módulo (`ModuloGuard` + `@Modulo(...)`): Impostor (`/impostor`),
+  Reemplazo (`/reemplazo-cerveza`), `/salas` y `/productos` (Impostor o Reemplazo), Programación
+  (`/api/v1/categoria-relevamiento`), Distribuidores (lista, alta, trayectoria y clientes del día), Control de
+  vehículo y Permisos. No se tocan las de la app móvil: `/api/v1/mobile/productos`,
+  `/api/v1/mobile/categoria-relevamiento`, `PUT /api/v1/mobile/distribuidores/ubicacion` y las demás con
+  `MobileJwtGuard`. Un rechazo queda en el log como `[PERMISOS] usuario (cargo) no tiene acceso a ...`.
+- **Una sola vez:** crear las tablas con `backend/sql/permisos.sql`.
+
 ## Control de vehículo
 
-Solo lo ven los choferes y los jefes de distribución, según el atributo `cargo` de Keycloak
-(regla en `utils/perfil-vehiculo.ts`, repetida en `backend/src/control-vehiculo/perfil.ts`, que es la que protege los datos).
-El chofer elige la placa de una lista, registra kilometraje, nivel de combustible (1 a 5) y una foto, y ve sus últimos 10 registros;
-el jefe ve los de todos por rango de fechas y también puede registrar. La foto se comprime en el navegador
+Lo ven quienes tengan el módulo en la pantalla de Permisos, con dos niveles: **Registrar** (chofer: registra y ve
+sus últimos 10 registros) y **Ver todos** (jefe de distribución: ve los de todos por rango de fechas y también puede
+registrar). El chofer elige la placa de una lista y registra kilometraje, nivel de combustible (1 a 5) y una foto.
+La foto se comprime en el navegador
 (lado mayor 1600 px, menos de ~900 KB) y el servidor acepta hasta 2 MB. La foto se guarda en MinIO
 (bucket `webminoil`, carpeta `control-vehiculo/AAAA/MM/DD/`) y HANA solo guarda su ruta; el navegador
 la pide al backend, que revisa el permiso y la lee del bucket. Las placas habilitadas están en
@@ -75,7 +103,7 @@ Para que funcione hace falta, una sola vez:
 
 1. Crear la tabla en HANA con `backend/sql/control-vehiculo.sql`.
 2. En Keycloak, cliente `minoil-client`: agregar un mapper **User Attribute** con atributo `cargo`,
-   nombre del claim `cargo` y "Add to access token" activado. Sin él, el token no trae el cargo y nadie ve el módulo.
+   nombre del claim `cargo` y "Add to access token" activado. Sin él, el token no trae el cargo y los permisos por cargo no funcionan.
 3. En el `.env` del backend: `MINIO_URL=https://s3.minoil.com.bo` (la API S3, no la consola),
    `MINIO_BUCKET=webminoil` y una access key con su secret (`MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`)
    con permiso de leer, escribir y borrar en ese bucket. Ver `backend/.env.example`.

@@ -2,7 +2,7 @@ import { Body, Controller, Get, Header, Inject, Param, Post, Query, Req, Streama
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ControlVehiculoService, FOTO_MAX_BYTES, type FotoSubida, type UsuarioVehiculo } from './control-vehiculo.service';
-import { PerfilVehiculoGuard } from './perfil-vehiculo.guard';
+import { Modulo, ModuloGuard } from '../permisos/modulo.guard';
 import { PLACAS } from './placas';
 
 const usuarioDe = (req: any): UsuarioVehiculo => ({
@@ -10,12 +10,14 @@ const usuarioDe = (req: any): UsuarioVehiculo => ({
   fullName: req.user.fullName,
   empId: req.user.empId,
   cargo: req.user.cargo,
-  perfil: req.perfilVehiculo,
+  // Nivel del módulo según la pantalla de Permisos: "todos" ve los registros de todos (jefe), "registrar" solo los suyos.
+  perfil: req.nivelModulo === 'todos' ? 'jefe' : 'chofer',
 });
 
 // Ojo: la pantalla vive en /control-vehiculo (la sirve SpaController), así que aquí no puede haber un GET en la raíz.
 @Controller('control-vehiculo')
-@UseGuards(JwtAuthGuard, PerfilVehiculoGuard)
+@UseGuards(JwtAuthGuard, ModuloGuard)
+@Modulo('control-vehiculo')
 export class ControlVehiculoController {
   constructor(@Inject(ControlVehiculoService) private readonly service: ControlVehiculoService) {}
 

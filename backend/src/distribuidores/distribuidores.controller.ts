@@ -3,7 +3,10 @@ import { DistribuidoresService } from './distribuidores.service';
 import { CreateDistribuidorDto } from './dto/create-distribuidor.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { MobileJwtGuard } from '../mobile-auth/mobile-jwt.guard';
+import { Modulo, ModuloGuard } from '../permisos/modulo.guard';
 
+// Lista, alta, trayectoria y clientes del día son de la pantalla Distribuidores de la web.
+// PUT ubicacion lo usa la app de los distribuidores (MobileJwtGuard) y no depende de los permisos de la web.
 @Controller('api/v1/mobile/distribuidores')
 export class DistribuidoresController {
   constructor(
@@ -11,19 +14,22 @@ export class DistribuidoresController {
   ) {}
 
   @Post()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, ModuloGuard)
+  @Modulo('distribuidores')
   create(@Body() dto: CreateDistribuidorDto) {
     return this.distribuidoresService.create(dto);
   }
 
   @Get()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, ModuloGuard)
+  @Modulo('distribuidores')
   findAll() {
     return this.distribuidoresService.findAll();
   }
 
   @Get('trayectoria')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, ModuloGuard)
+  @Modulo('distribuidores')
   getTrayectoria(
     @Query('nombre') nombre: string,
     @Query('fecha') fecha: string,
@@ -32,7 +38,8 @@ export class DistribuidoresController {
   }
 
   @Get('clientes-dia')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, ModuloGuard)
+  @Modulo('distribuidores')
   getClientesDia(
     @Query('nombre') nombre: string,
     @Query('fecha')  fecha?: string,

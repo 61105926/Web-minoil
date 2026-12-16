@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CalendarDate, today } from "@internationalized/date";
-import { AlertCircle, Car01, Image01, Lock01, Plus, SearchLg } from "@untitledui/icons";
+import { AlertCircle, Car01, Image01, Plus, SearchLg } from "@untitledui/icons";
+import { SinAcceso } from "@/components/app/acceso-modulo";
 import { EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { Paginacion } from "@/components/app/paginacion";
@@ -14,8 +15,8 @@ import { FormularioControl, formatoKm } from "@/components/control-vehiculo/form
 import { IndicadorCombustible } from "@/components/control-vehiculo/nivel-combustible";
 import { VisorFoto, formatoFecha } from "@/components/control-vehiculo/visor-foto";
 import { FeaturedIcon } from "@/components/foundations/featured-icon/featured-icon";
+import { usePermisos } from "@/providers/permisos-provider";
 import svc, { type RegistroVehiculo } from "@/services/control-vehiculo.service";
-import { perfilVehiculoActual } from "@/utils/perfil-vehiculo";
 
 const ZONA = "America/La_Paz";
 const POR_PAGINA = 20;
@@ -302,27 +303,9 @@ const VistaJefe = () => {
 
 // ---------------- Sin acceso ----------------
 
-const SinAcceso = () => (
-    <PageContainer narrow>
-        <EmptyState size="md" className="py-16">
-            <EmptyState.Header pattern="none">
-                <EmptyState.FeaturedIcon icon={Lock01} color="gray" />
-            </EmptyState.Header>
-            <EmptyState.Content>
-                <EmptyState.Title>No tienes acceso a Control de vehículo</EmptyState.Title>
-                <EmptyState.Description>Este módulo es solo para choferes y jefes de distribución.</EmptyState.Description>
-            </EmptyState.Content>
-            <EmptyState.Footer>
-                <Button color="secondary" href="/">
-                    Ir al inicio
-                </Button>
-            </EmptyState.Footer>
-        </EmptyState>
-    </PageContainer>
-);
-
 export default function ControlVehiculo() {
-    const perfil = perfilVehiculoActual();
-    if (!perfil) return <SinAcceso />;
-    return perfil === "jefe" ? <VistaJefe /> : <VistaChofer />;
+    // Nivel del módulo (pantalla de Permisos): "todos" ve los registros de todos; "registrar", solo los suyos.
+    const nivel = usePermisos().nivel("control-vehiculo");
+    if (!nivel) return <SinAcceso modulo="Control de vehículo" />;
+    return nivel === "todos" ? <VistaJefe /> : <VistaChofer />;
 }

@@ -1,10 +1,13 @@
 import { Controller, Get, Post, Body, UseGuards, Request, Param, Query, Inject, HttpException } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { Modulo, ModuloGuard } from '../permisos/modulo.guard';
 import { ProductosService } from './productos.service';
 import { StockSurveyDto } from './dto/stock-survey.dto';
 
+// Web: pantallas de Impostor y de Reemplazo de cerveza. La app móvil usa ProductosMobileController (abajo), que no se toca.
 @Controller('productos')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, ModuloGuard)
+@Modulo('relevamiento-impostor', 'reemplazo-cerveza')
 export class ProductosController {
   constructor(
     @Inject(ProductosService) private productosService: ProductosService,

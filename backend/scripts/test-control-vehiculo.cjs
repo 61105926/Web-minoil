@@ -26,7 +26,9 @@ const { JwtStrategy } = require('../dist/auth/jwt.strategy');
 const { DatabaseService } = require('../dist/database/database.service');
 const { ControlVehiculoController } = require('../dist/control-vehiculo/control-vehiculo.controller');
 const { ControlVehiculoService } = require('../dist/control-vehiculo/control-vehiculo.service');
-const { PerfilVehiculoGuard } = require('../dist/control-vehiculo/perfil-vehiculo.guard');
+const { ConfigService } = require('@nestjs/config');
+const { ModuloGuard } = require('../dist/permisos/modulo.guard');
+const { PermisosService } = require('../dist/permisos/permisos.service');
 const { perfilVehiculo } = require('../dist/control-vehiculo/perfil');
 const { MinioService, MinioSinConfigurar, ObjetoNoEncontrado } = require('../dist/minio/minio.service');
 
@@ -36,7 +38,12 @@ const db = {
   calls: [],
   filas: [],
   async execute(sql, params) { this.calls.push({ sql, params }); },
-  async query(sql, params) { this.calls.push({ sql, params }); return this.filas; },
+  async query(sql, params) {
+    // Tablas de permisos vacías: rigen los permisos por defecto (chofer → registrar, jefe → todos).
+    if (/WEB_PERMISO_/.test(sql)) return [];
+    this.calls.push({ sql, params });
+    return this.filas;
+  },
 };
 
 const minio = {
@@ -80,8 +87,9 @@ before(async () => {
     imports: [PassportModule],
     controllers: [ControlVehiculoController],
     providers: [
-      ControlVehiculoService, PerfilVehiculoGuard, JwtStrategy,
+      ControlVehiculoService, PermisosService, ModuloGuard, JwtStrategy,
       { provide: DatabaseService, useValue: db },
+      { provide: ConfigService, useValue: { get: () => undefined } },
       { provide: MinioService, useValue: minio },
     ],
   })(TestModule);
@@ -118,6 +126,7 @@ test('perfilVehiculo: solo choferes y jefes de distribución', () => {
   assert.equal(perfilVehiculo('  chofer   repartidor '), 'chofer');
   assert.equal(perfilVehiculo('Jefe De Distribucion'), 'jefe');
   assert.equal(perfilVehiculo('Jefe Regional de Distribución'), 'jefe');
+  assert.equal(perfilVehiculo('Jefe reg. de distrib'), 'jefe'); // así llega de SAP (20 caracteres)
   assert.equal(perfilVehiculo('Ayudante De Chofer'), null);
   assert.equal(perfilVehiculo('Jefe De Ventas'), null);
   assert.equal(perfilVehiculo('Aux. De Auditoria'), null);
@@ -130,7 +139,7 @@ test('sin token responde 401; otro cargo o token sin cargo responde 403', async 
   assert.equal((await pedir('/registros', { tk: token({ cargo: 'Aux. De Auditoria' }) })).status, 403);
   const sinCargo = await pedir('/registros', { tk: token() });
   assert.equal(sinCargo.status, 403);
-  assert.match((await sinCargo.json()).message, /solo para choferes/);
+  assert.match((await sinCargo.json()).message, /No tienes acceso a Control de vehículo/);
 });
 
 test('el chofer registra: la foto va a MinIO y su ruta al INSERT', async () => {
@@ -258,7 +267,10 @@ test('fotos: se leen de MinIO; el chofer solo las suyas, el jefe todas', async (
 
 test('un error de HANA responde 503 con mensaje claro', async () => {
   const original = db.query;
-  db.query = async () => { const e = new Error('invalid table name'); e.code = 259; throw e; };
+  db.query = async (sql) => {
+    if (/WEB_PERMISO_/.test(sql)) return [];
+    const e = new Error('invalid table name'); e.code = 259; throw e;
+  };
   const origError = console.error;
   const logs = [];
   console.error = (m) => logs.push(m);

@@ -20,7 +20,7 @@ export function NotFound() {
                     <Button color="secondary" iconLeading={ArrowLeft} onPress={() => navigate(-1)}>
                         Volver
                     </Button>
-                    <Button onPress={() => navigate("/relevamiento-impostor")}>Ir al inicio</Button>
+                    <Button onPress={() => navigate("/")}>Ir al inicio</Button>
                 </EmptyState.Footer>
             </EmptyState>
         </div>

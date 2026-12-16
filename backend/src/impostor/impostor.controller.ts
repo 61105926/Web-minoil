@@ -1,9 +1,11 @@
 import { Body, Controller, Inject, Post, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { Modulo, ModuloGuard } from '../permisos/modulo.guard';
 import { ImpostorService, ImpostorStockData } from './impostor.service';
 
 @Controller('impostor')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, ModuloGuard)
+@Modulo('relevamiento-impostor')
 export class ImpostorController {
   constructor(@Inject(ImpostorService) private impostorService: ImpostorService) {}
 

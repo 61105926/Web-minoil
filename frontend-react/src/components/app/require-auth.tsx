@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Outlet } from "react-router";
 import { AppShell } from "@/components/app/app-shell";
 import { LoadingIndicator } from "@/components/application/loading-indicator/loading-indicator";
+import { PermisosProvider } from "@/providers/permisos-provider";
 import authService from "@/services/auth.service";
 
 /** Pantallas que requieren sesión: sin token redirige directo a Keycloak (no hay pantalla de login propia). */
@@ -21,8 +22,10 @@ export const RequireAuth = () => {
     }
 
     return (
-        <AppShell>
-            <Outlet />
-        </AppShell>
+        <PermisosProvider>
+            <AppShell>
+                <Outlet />
+            </AppShell>
+        </PermisosProvider>
     );
 };

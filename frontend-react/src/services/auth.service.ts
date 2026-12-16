@@ -44,6 +44,9 @@ function getRedirectUri(): string {
 const AUTH_KEYS = ["token", "refresh_token", "user"];
 const clearSession = () => AUTH_KEYS.forEach((k) => localStorage.removeItem(k));
 
+/** Se dispara cuando una API responde 403: los permisos del usuario pueden haber cambiado. Lo escucha PermisosProvider. */
+export const EVENTO_REVISAR_PERMISOS = "permisos:revisar";
+
 /** Contenido (payload) de un JWT. Decodifica base64url como UTF-8: con atob() solo, "Distribución" llega roto. */
 function leerPayload(token: string): Record<string, any> | null {
     try {
@@ -134,12 +137,6 @@ class AuthService {
         const u = localStorage.getItem("user");
         return u ? JSON.parse(u) : null;
     }
-    /** Cargo del usuario (atributo de Keycloak que llega en el token gracias al mapper "cargo" del cliente). */
-    getCargo(): string | null {
-        const token = this.getToken();
-        const cargo = token ? leerPayload(token)?.cargo : null;
-        return typeof cargo === "string" ? cargo : null;
-    }
     isAuthenticated(): boolean {
         return !!this.getToken();
     }
@@ -189,6 +186,7 @@ class AuthService {
                         return instance(original);
                     }
                 }
+                if (error.response?.status === 403) window.dispatchEvent(new Event(EVENTO_REVISAR_PERMISOS));
                 return Promise.reject(error);
             },
         );

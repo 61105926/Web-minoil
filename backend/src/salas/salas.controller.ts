@@ -1,9 +1,12 @@
 import { Controller, Get, UseGuards, Request, Inject } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { Modulo, ModuloGuard } from '../permisos/modulo.guard';
 import { SalasService } from './salas.service';
 
+// Las salas las usan las pantallas de Impostor y de Reemplazo de cerveza.
 @Controller('salas')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, ModuloGuard)
+@Modulo('relevamiento-impostor', 'reemplazo-cerveza')
 export class SalasController {
   constructor(
     @Inject(SalasService) private salasService: SalasService,

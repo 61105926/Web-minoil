@@ -12,6 +12,7 @@ import {
     Moon01,
     PackageSearch,
     RefreshCw05,
+    ShieldTick,
     Sun,
     Truck01,
 } from "@untitledui/icons";
@@ -31,16 +32,14 @@ import { Avatar } from "@/components/base/avatar/avatar";
 import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import { Dropdown } from "@/components/base/dropdown/dropdown";
 import { Tooltip } from "@/components/base/tooltip/tooltip";
+import { usePermisos } from "@/providers/permisos-provider";
 import { useTheme } from "@/providers/theme-provider";
 import authService from "@/services/auth.service";
 import { cx } from "@/utils/cx";
-import { perfilVehiculoActual } from "@/utils/perfil-vehiculo";
 
 type ItemMenu = NavItemType & {
     icon: NonNullable<NavItemType["icon"]>;
     href: string;
-    /** Solo para choferes y jefes de distribución (según el cargo del token). */
-    soloPerfilVehiculo?: boolean;
 };
 
 export const NAV_ITEMS: ItemMenu[] = [
@@ -49,14 +48,9 @@ export const NAV_ITEMS: ItemMenu[] = [
     { label: "Programación Relevamiento", href: "/programacion-relevamiento", icon: CalendarCheck01 },
     { label: "Materiales POP", href: "/materiales", icon: Announcement01 },
     { label: "Distribuidores", href: "/distribuidores", icon: Truck01 },
-    { label: "Control de vehículo", href: "/control-vehiculo", icon: Car01, soloPerfilVehiculo: true },
+    { label: "Control de vehículo", href: "/control-vehiculo", icon: Car01 },
+    { label: "Permisos", href: "/permisos", icon: ShieldTick },
 ];
-
-/** Módulos que ve el usuario actual. */
-const itemsVisibles = () => {
-    const conPerfil = perfilVehiculoActual() !== null;
-    return NAV_ITEMS.filter((item) => !item.soloPerfilVehiculo || conPerfil);
-};
 
 const ANCHO = 280;
 const ANCHO_COLAPSADO = 68;
@@ -171,7 +165,9 @@ const EnlaceIcono = ({ item, actual }: { item: ItemMenu; actual: boolean }) => (
 );
 
 const ContenidoMenu = ({ activeUrl, colapsado, onColapsar }: { activeUrl: string; colapsado: boolean; onColapsar?: () => void }) => {
-    const items = itemsVisibles();
+    // Solo los módulos que el usuario tiene (la misma regla bloquea las rutas).
+    const { puedeVer } = usePermisos();
+    const items = NAV_ITEMS.filter((item) => puedeVer(item.href));
     return (
         <aside
             style={{ width: colapsado ? ANCHO_COLAPSADO : undefined }}
