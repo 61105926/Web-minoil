@@ -65,6 +65,11 @@ test('genera un PDF de varias páginas', () => {
 test('número de factura leído del CUF (con dígito verificador)', () => {
   assert.equal(numeroFacturaDesdeCuf(CUF), 11880);
   assert.equal(numeroFacturaDesdeCuf('45D01BCA8AFC4DE6B315954A1AC39728BC50884253622C06CD977AF74'), 9709);
+  // En los dos anteriores el resto módulo 11 es 10, donde "resto" y "11 − resto" coinciden; estos tienen otros restos.
+  assert.equal(numeroFacturaDesdeCuf('45D01BCA8AFD21F5F3F6D35B18CE870ED9EE5F3C03922F5D76F77BF74'), 14944);
+  assert.equal(numeroFacturaDesdeCuf('45D01BCA8AFD21F5F69D5F48D3E79040D03E60C2A6922F5D76F77BF74'), 14945);
+  assert.equal(numeroFacturaDesdeCuf('45D01BCA8AFCE57C2F2A9890A84F0909CF5B7740077696A2AADE2BF74'), 10752);
+  assert.equal(numeroFacturaDesdeCuf('45D01BCA8AFCE57D212D21A152293FAC296D6EF5027696A2AADE2BF74'), 10760);
   assert.equal(numeroFacturaDesdeCuf('FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF'), null);
 });
 

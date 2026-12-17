@@ -106,8 +106,9 @@ function modulo11(digitos: string): number {
     suma += Number(digitos[i]) * peso;
     peso = peso < 9 ? peso + 1 : 2;
   }
-  const dv = 11 - (suma % 11);
-  return dv === 11 ? 0 : dv === 10 ? 1 : dv;
+  // El SIAT usa el resto directo (no 11 − resto); si da 10, el dígito es 1.
+  const resto = suma % 11;
+  return resto === 10 ? 1 : resto;
 }
 
 /**
