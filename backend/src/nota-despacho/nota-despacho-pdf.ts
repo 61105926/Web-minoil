@@ -108,7 +108,8 @@ export function renderNotaDespachoPdf(cab: NotaDespachoCabecera, lineas: NotaDes
     text('MINOIL S.A.', W / 2, 16, { bold: true, size: 13, align: 'center' });
     text('NOTA DESPACHO', W / 2, 23, { bold: true, size: 13, align: 'center' });
     text('R-199', right - 10, 15, { size: 10, align: 'center' });
-    if (continuacion) text(`Nro. Ped: ${cab.Pedido}   ·   continuación`, W / 2, 30, { size: 8.5, align: 'center' });
+    // Cada hoja lleva el número de factura: si se separan al imprimir, se sabe de cuál es.
+    if (continuacion) text(`Nro. Fact: ${cab.NroFactura ?? ''}   ·   Nro. Ped: ${cab.Pedido ?? ''}   ·   continuación`, W / 2, 30, { size: 10, align: 'center' });
   };
 
   // Cabecera

@@ -74,3 +74,16 @@ test('Nro. Fact: usa U_NRO_FAC y, si viene en 0, el del CUF', async () => {
   assert.equal((await svc(null).obtener(CUF)).cabecera.NroFactura, 11880);
   assert.equal((await svc('14610').obtener(CUF)).cabecera.NroFactura, '14610');
 });
+
+test('todas las hojas llevan el número de factura', () => {
+  for (const [cantidad, hojas] of [[2, 1], [32, 2], [60, 2], [120, 3]]) {
+    const lineas = Array.from({ length: cantidad }, (_, i) => ({
+      Orden: '1. Pedido', ItemCode: String(i), Dscription: 'PRODUCTO', UnidadMedida: 'Unidad', Quantity: 1, Precio: 2, SubTotal: 2, VisOrder: i, CodeBars: '123', ICE: 0,
+    }));
+    const pdf = renderNotaDespachoPdf({ DocNum: 1, CardCode: 'C1', Cliente: 'CLIENTE', Fecha: '2026-11-14', DocTotalFC: 110, Direccion: 'CALLE',
+      SlpCode: 1, SlpName: 'V', TransId: 9, Pedido: '7', NroFactura: 11880, U_NIT: '1', SaldoVencido: 0, DiscSumFC: 0, Almacen: 'ALM', Vencimiento: '2026-11-30' }, lineas).toString('latin1');
+    const total = (pdf.match(/\/Type \/Page\b(?!s)/g) ?? []).length;
+    assert.equal(total, hojas, `${cantidad} líneas`);
+    assert.equal((pdf.match(/11880/g) ?? []).length, total, `${cantidad} líneas: número en cada hoja`);
+  }
+});
