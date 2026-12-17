@@ -172,8 +172,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   /**
    * Ejecuta `work` en una conexión propia sin auto-commit, para no mezclar
    * sentencias con otras peticiones que usan la conexión compartida.
+   *
+   * - `lote(sql, filas)` manda muchas filas con la misma sentencia en un solo envío (prepare + execBatch),
+   *   en vez de una ida y vuelta a HANA por fila.
+   * - Si la conexión no responde en `conectarMs` (15 s), falla en vez de quedarse esperando.
+   * - Con `esperaBloqueoMs`, si otra transacción tiene bloqueadas las filas, HANA corta a ese tiempo
+   *   (error 131) en vez de esperar hasta su límite general.
    */
-  async transaction<T>(work: (query: (sql: string, params?: any[]) => Promise<any[]>) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    work: (
+      query: (sql: string, params?: any[]) => Promise<any[]>,
+      lote: (sql: string, filas: any[][]) => Promise<void>,
+    ) => Promise<T>,
+    opciones: { conectarMs?: number; esperaBloqueoMs?: number } = {},
+  ): Promise<T> {
     const host = this.configService.get<string>('HANA_HOST');
     const user = this.configService.get<string>('HANA_USER');
     const password = this.configService.get<string>('HANA_PASS');
@@ -185,10 +197,43 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const call = (method: string, ...args: any[]) => new Promise<any>((resolve, reject) =>
       conn[method](...args, (err, result) => (err ? reject(err) : resolve(result))));
 
-    await call('connect', { host, port: this.configService.get<number>('HANA_PORT') || 30015, user, password });
+    const conectarMs = opciones.conectarMs ?? 15_000;
+    let limite: NodeJS.Timeout | undefined;
     try {
+      await Promise.race([
+        call('connect', { host, port: this.configService.get<number>('HANA_PORT') || 30015, user, password }),
+        new Promise((_, reject) => {
+          limite = setTimeout(() => reject(new Error(`Timeout conectando a SAP HANA (${conectarMs / 1000}s)`)), conectarMs);
+        }),
+      ]);
+    } catch (error) {
+      try {
+        conn.disconnect(() => undefined);
+      } catch {
+        // la conexión nunca llegó a abrirse
+      }
+      throw error;
+    } finally {
+      clearTimeout(limite);
+    }
+
+    const lote = async (sql: string, filas: any[][]) => {
+      if (!filas.length) return;
+      const stmt = await call('prepare', sql);
+      try {
+        await new Promise((resolve, reject) => stmt.execBatch(filas, (err, result) => (err ? reject(err) : resolve(result))));
+      } finally {
+        await new Promise<void>((resolve) => stmt.drop(() => resolve()));
+      }
+    };
+
+    try {
+      if (opciones.esperaBloqueoMs) {
+        // Si esta versión de HANA no lo acepta, se sigue con su límite general.
+        await call('exec', `SET TRANSACTION LOCK WAIT TIMEOUT ${Math.round(opciones.esperaBloqueoMs)}`, []).catch(() => undefined);
+      }
       conn.setAutoCommit(false);
-      const result = await work(async (sql, params = []) => (await call('exec', sql, params)) || []);
+      const result = await work(async (sql, params = []) => (await call('exec', sql, params)) || [], lote);
       await call('commit');
       return result;
     } catch (error) {

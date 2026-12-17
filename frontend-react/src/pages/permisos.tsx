@@ -490,17 +490,24 @@ export default function PermisosPage() {
 
     const guardar = async () => {
         if (!matriz) return;
+        const enviado = Object.fromEntries(matriz.cargos.map((c) => [c.cargo, { ...(borrador[c.cargo] ?? {}) }]));
         setGuardando(true);
         try {
-            const cambios = await svc.guardarMatriz(matriz.cargos.map((c) => ({ cargo: c.cargo, permisos: borrador[c.cargo] ?? {} })));
+            const cambios = await svc.guardarMatriz(matriz.cargos.map((c) => ({ cargo: c.cargo, permisos: enviado[c.cargo] })));
+            // Lo guardado es justo lo que se mandó: no se vuelve a pedir la matriz (eso consulta la lista de empleados de SAP y tarda).
+            setMatriz((m) => m && { ...m, modoInicial: false, cargos: m.cargos.map((c) => ({ ...c, permisos: enviado[c.cargo] ?? {} })) });
             toast.success(
                 "Permisos guardados",
                 cambios ? "Cada persona los verá en menos de un minuto, sin recargar la página." : "Se guardaron los permisos que estaban en pantalla.",
             );
-            await cargar();
             recargar();
-        } catch (e) {
-            toast.error("No se pudieron guardar los permisos", mensaje(e, "Revisa tu conexión e intenta de nuevo."));
+        } catch (e: any) {
+            toast.error(
+                "No se pudieron guardar los permisos",
+                e?.code === "ECONNABORTED"
+                    ? "El servidor tardó demasiado en responder. Recarga la página para ver si se guardaron."
+                    : mensaje(e, "Revisa tu conexión e intenta de nuevo."),
+            );
         } finally {
             setGuardando(false);
         }

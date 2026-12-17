@@ -51,6 +51,10 @@ export function rutaInicio(permisos: Permisos): string | null {
 }
 
 const esTablaFaltante = (error: any) => error?.code === 259 || /invalid table name/i.test(String(error?.message));
+/** HANA 131: otra transacción tenía las filas bloqueadas más tiempo del que esperamos. */
+const esBloqueo = (error: any) => error?.code === 131 || /lock wait timeout/i.test(String(error?.message));
+/** Si otra persona está guardando, esperar como mucho esto antes de avisar (en vez de dejar la pantalla esperando). */
+const ESPERA_BLOQUEO_MS = 15_000;
 const limpio = (v: unknown) => String(v ?? '').replace(/[\r\n]/g, ' ');
 
 @Injectable()
@@ -205,11 +209,18 @@ export class PermisosService {
       return await fn();
     } catch (error: any) {
       const falta = esTablaFaltante(error);
+      const bloqueo = esBloqueo(error);
       console.error(
         `[PERMISOS] Falló ${operacion}; código HANA: ${error?.code ?? 'no disponible'}` +
-          (falta ? ' (faltan las tablas: ejecutar backend/sql/permisos.sql)' : ''),
+          (falta ? ' (faltan las tablas: ejecutar backend/sql/permisos.sql)' : bloqueo ? ' (otra transacción tenía las filas bloqueadas)' : ''),
       );
-      throw new ServiceUnavailableException(falta ? 'Faltan las tablas de permisos en HANA (backend/sql/permisos.sql).' : mensaje);
+      throw new ServiceUnavailableException(
+        falta
+          ? 'Faltan las tablas de permisos en HANA (backend/sql/permisos.sql).'
+          : bloqueo
+            ? 'Alguien más está guardando permisos en este momento. Intenta de nuevo en unos segundos.'
+            : mensaje,
+      );
     }
   }
 
@@ -229,33 +240,31 @@ export class PermisosService {
     if (!nuevo.size) throw new BadRequestException('Asigna al menos un módulo a algún cargo antes de guardar.');
 
     const quien = String(admin.username ?? '');
+    const inicio = Date.now();
     const cambios = await this.conHana('el guardado de permisos', 'No se pudieron guardar los permisos. Intenta de nuevo.', () =>
-      this.db.transaction(async (q) => {
-        const antes = new Map<string, string>(
-          (await q(`SELECT "CARGO", "MODULO", "NIVEL" FROM ${T_CARGO}`)).map((f: any) => [`${f.CARGO}${SEP}${f.MODULO}`, String(f.NIVEL)]),
-        );
-        let total = 0;
-        for (const clave of antes.keys()) {
-          if (nuevo.has(clave)) continue;
-          const [cargo, modulo] = clave.split(SEP);
-          await q(`DELETE FROM ${T_CARGO} WHERE "CARGO" = ? AND "MODULO" = ?`, [cargo, modulo]);
-          total += 1;
-        }
-        for (const [clave, nivel] of nuevo) {
-          if (antes.get(clave) === nivel) continue;
-          const [cargo, modulo] = clave.split(SEP);
-          await q(
+      this.db.transaction(
+        async (q, lote) => {
+          const antes = new Map<string, string>(
+            (await q(`SELECT "CARGO", "MODULO", "NIVEL" FROM ${T_CARGO}`)).map((f: any) => [`${f.CARGO}${SEP}${f.MODULO}`, String(f.NIVEL)]),
+          );
+          const borrar = [...antes.keys()].filter((clave) => !nuevo.has(clave)).map((clave) => clave.split(SEP));
+          const escribir = [...nuevo]
+            .filter(([clave, nivel]) => antes.get(clave) !== nivel)
+            .map(([clave, nivel]) => [...clave.split(SEP), nivel, quien]);
+          // Un envío por tipo de sentencia, no uno por fila: el primer guardado escribe cada cargo × módulo (cientos de filas).
+          await lote(`DELETE FROM ${T_CARGO} WHERE "CARGO" = ? AND "MODULO" = ?`, borrar);
+          await lote(
             `UPSERT ${T_CARGO} ("CARGO", "MODULO", "NIVEL", "UPDATED_BY", "UPDATED_AT")
              VALUES (?, ?, ?, ?, CURRENT_UTCTIMESTAMP) WITH PRIMARY KEY`,
-            [cargo, modulo, nivel, quien],
+            escribir,
           );
-          total += 1;
-        }
-        return total;
-      }),
+          return borrar.length + escribir.length;
+        },
+        { esperaBloqueoMs: ESPERA_BLOQUEO_MS },
+      ),
     );
     this.estado = null;
-    console.log(`[PERMISOS] ${limpio(quien)} guardó los permisos por cargo (${cambios} cambios).`);
+    console.log(`[PERMISOS] ${limpio(quien)} guardó los permisos por cargo (${cambios} cambios, ${Date.now() - inicio} ms).`);
     return { success: true, cambios };
   }
 

@@ -61,6 +61,9 @@ export const normalizarCargo = (cargo: string) =>
         .replace(/\s+/g, " ")
         .trim();
 
+/** Tiempo máximo para guardar la matriz. */
+export const GUARDAR_MAX_MS = 60_000;
+
 class PermisosService {
     private empleadosCache: Promise<Empleado[]> | null = null;
 
@@ -74,8 +77,9 @@ class PermisosService {
         return data;
     }
 
+    /** Con tiempo máximo: si el servidor no contesta, la pantalla avisa en vez de quedarse en "Guardando". */
     async guardarMatriz(cargos: { cargo: string; permisos: Permisos }[]): Promise<number> {
-        const { data } = await authService.http.put<{ cambios: number }>("/permisos/matriz", { cargos });
+        const { data } = await authService.http.put<{ cambios: number }>("/permisos/matriz", { cargos }, { timeout: GUARDAR_MAX_MS });
         return data.cambios;
     }
 

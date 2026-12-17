@@ -49,6 +49,8 @@ const db = {
   ],
   falla: null,
   escrituras: [],
+  lotes: [],
+  opcionesTransaccion: null,
   tabla(sql) {
     return /WEB_PERMISO_CARGO/.test(sql) ? this.cargo : this.usuario;
   },
@@ -77,11 +79,19 @@ const db = {
     if (this.falla) throw this.falla;
     this.aplicar(sql, params);
   },
-  async transaction(work) {
+  async transaction(work, opciones) {
+    this.opcionesTransaccion = opciones;
     if (this.falla) throw this.falla;
     const copia = [...this.cargo];
     try {
-      return await work(async (sql, params = []) => (/^\s*SELECT/.test(sql) ? this.query(sql) : (this.aplicar(sql, params), [])));
+      return await work(
+        async (sql, params = []) => (/^\s*SELECT/.test(sql) ? this.query(sql) : (this.aplicar(sql, params), [])),
+        async (sql, filas) => {
+          if (!filas.length) return;
+          this.lotes.push({ sentencia: sql.trim().split(/\s+/)[0], filas: filas.length });
+          for (const params of filas) this.aplicar(sql, params);
+        },
+      );
     } catch (e) {
       this.cargo = copia;
       throw e;
@@ -120,6 +130,7 @@ beforeEach(() => {
   db.usuario = [];
   db.falla = null;
   db.escrituras = [];
+  db.lotes = [];
   servicio.estado = null; // sin caché entre tests
 });
 
@@ -266,6 +277,8 @@ test('guardar la matriz: valida, escribe solo lo que cambia y aplica al instante
   const res = await silenciar(() => guardar(matriz));
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.equal(res.body.cambios, 5);
+  assert.deepEqual(db.lotes, [{ sentencia: 'UPSERT', filas: 5 }], 'todas las filas en un solo envío, no una ida y vuelta por fila');
+  assert.deepEqual(db.opcionesTransaccion, { esperaBloqueoMs: 15000 });
   assert.deepEqual(db.cargo.find((f) => f.CARGO === 'chofer'), { CARGO: 'chofer', MODULO: 'control-vehiculo', NIVEL: 'registrar', UPDATED_BY: 'admin1' });
 
   // Ya no es modo inicial: ventas ve solo lo que se marcó y un cargo sin fila no ve nada.
@@ -276,8 +289,17 @@ test('guardar la matriz: valida, escribe solo lo que cambia y aplica al instante
   matriz[0].permisos['control-vehiculo'] = 'todos';
   delete matriz[2].permisos['reemplazo-cerveza'];
   db.escrituras = [];
+  db.lotes = [];
   assert.equal((await silenciar(() => guardar(matriz))).body.cambios, 2);
   assert.equal(db.escrituras.length, 2);
+  assert.deepEqual(db.lotes, [{ sentencia: 'DELETE', filas: 1 }, { sentencia: 'UPSERT', filas: 1 }]);
+
+  // Otra persona guardando a la vez: HANA corta la espera (131) y la pantalla recibe un mensaje claro.
+  const transaccion = db.transaction;
+  db.transaction = async () => { throw Object.assign(new Error('transaction rolled back by lock wait timeout'), { code: 131 }); };
+  const ocupado = await silenciar(() => guardar(matriz)).finally(() => { db.transaction = transaccion; });
+  assert.equal(ocupado.status, 503);
+  assert.match(ocupado.body.message, /Alguien más está guardando permisos/);
   assert.deepEqual((await pedir('/mios', VENTAS)).body.permisos, { materiales: 'ver' });
 });
 
@@ -331,4 +353,56 @@ test('si HANA cae: usa los últimos permisos leídos; sin ninguno, 503', async (
     assert.equal(res.status, 503);
     assert.match(res.body.message, /No se pudieron cargar los permisos/);
   });
+});
+
+test('DatabaseService.transaction: lotes en un envío, límite de bloqueo y de conexión', async () => {
+  const hanaCliente = require('@sap/hana-client');
+  const original = hanaCliente.createConnection;
+  const llamadas = [];
+  let conectarNunca = false;
+  hanaCliente.createConnection = () => ({
+    connect: (_p, cb) => (conectarNunca ? undefined : cb(null)),
+    exec: (sql, params, cb) => (llamadas.push(['exec', sql, params.length]), cb(null, [])),
+    prepare: (sql, cb) => cb(null, {
+      execBatch: (filas, cb2) => (llamadas.push(['execBatch', sql.trim().split(/\s+/)[0], filas.length]), cb2(null, filas.length)),
+      drop: (cb2) => (llamadas.push(['drop']), cb2(null)),
+    }),
+    setAutoCommit: (v) => llamadas.push(['autocommit', v]),
+    commit: (cb) => (llamadas.push(['commit']), cb(null)),
+    rollback: (cb) => (llamadas.push(['rollback']), cb(null)),
+    disconnect: (cb) => (llamadas.push(['disconnect']), cb(null)),
+  });
+  const config = { get: (k) => ({ HANA_HOST: 'h', HANA_USER: 'u', HANA_PASS: 'p' })[k] };
+  const real = new DatabaseService(config);
+  try {
+    const r = await real.transaction(async (q, lote) => {
+      await q('SELECT 1 FROM DUMMY');
+      await lote('UPSERT T VALUES (?, ?)', [[1, 'a'], [2, 'b'], [3, 'c']]);
+      await lote('DELETE FROM T WHERE A = ?', []);
+      return 'ok';
+    }, { esperaBloqueoMs: 15000 });
+    assert.equal(r, 'ok');
+    assert.deepEqual(llamadas, [
+      ['exec', 'SET TRANSACTION LOCK WAIT TIMEOUT 15000', 0],
+      ['autocommit', false],
+      ['exec', 'SELECT 1 FROM DUMMY', 0],
+      ['execBatch', 'UPSERT', 3],
+      ['drop'],
+      ['commit'],
+      ['disconnect'],
+    ]);
+
+    // Sin opciones (los demás módulos): no se toca el límite de bloqueo.
+    llamadas.length = 0;
+    await real.transaction(async (q) => q('SELECT 1 FROM DUMMY'));
+    assert.deepEqual(llamadas.map((l) => l[0]), ['autocommit', 'exec', 'commit', 'disconnect']);
+
+    // HANA no contesta al conectar: falla a tiempo en vez de dejar la pantalla esperando.
+    conectarNunca = true;
+    const t0 = Date.now();
+    await assert.rejects(real.transaction(async () => 'nunca', { conectarMs: 50 }), /Timeout conectando a SAP HANA/);
+    assert.ok(Date.now() - t0 < 1000);
+  } finally {
+    hanaCliente.createConnection = original;
+  }
 });
