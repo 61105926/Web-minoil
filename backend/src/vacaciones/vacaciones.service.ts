@@ -442,24 +442,41 @@ export class VacacionesService {
     // "no existe" de "ya estaba así". Pero solo las filas que de verdad cambian cuentan.
     const aCambiar = filas.filter((f) => String(f.U_ESTADO ?? '') !== estado);
     const porCambiar = aCambiar.map((f) => f.Code);
-
-    // U_ESTADO es de la fila completa y una fila puede agrupar varias solicitudes del mismo
-    // empleado, así que avisamos si arrastramos fechas que nadie pidió cambiar. Se mira solo
-    // `aCambiar`: una fila que no se toca no arrastra nada, y avisar por ella es falsa alarma
-    // (pasaba al rechazar una solicitud que nunca se aprobó, cuando ya existía una fila 'R'
-    // vieja con más fechas).
     const pedidas = new Set(fechas);
-    const arrastradas = fechas.length
-      ? [...new Set(aCambiar.flatMap((f) => (String(f.U_COMMENT ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? [])
-          .filter((fecha) => !pedidas.has(fecha))))]
-      : [];
 
-    if (porCambiar.length) {
+    /*
+     * Una boleta puede cubrir días que nadie rechazó: al aprobar se agrupan varias
+     * solicitudes del mismo empleado en una sola fila. Anularla entera le quita al
+     * empleado días que siguen aprobados, y avisarlo no arregla nada.
+     *
+     * Por eso, cuando se rechaza indicando fechas, se anula y se reemite con el resto,
+     * igual que el rechazo parcial. Si se indicó "code" en vez de fechas, el llamador
+     * está pidiendo anular esa boleta completa, así que se respeta.
+     */
+    const reemitirSobrantes = estado === 'R' && fechas.length > 0;
+    const reemitidas: { anulada: string; nueva: string | null }[] = [];
+    let colapsado = false;
+
+    if (reemitirSobrantes) {
+      for (const fila of aCambiar) {
+        const r = await this.reemitirBoleta(fila, pedidas);
+        reemitidas.push({ anulada: String(fila.Code), nueva: r.nueva });
+        if (r.colapsado) colapsado = true;
+      }
+    } else if (porCambiar.length) {
       await this.query(
         `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = ?
          WHERE "U_EMPID" = ? AND "Code" IN (${porCambiar.map(() => '?').join(', ')})`,
         [estado, empId, ...porCambiar], 'UPDATE estado @PLVCH');
     }
+
+    // Solo queda que avisar cuando NO se reemite: ahí sí los días sobrantes cambian de estado.
+    const arrastradas = !reemitirSobrantes && fechas.length
+      ? [...new Set(aCambiar.flatMap((f) => this.fechasDeComment(f.U_COMMENT)
+          .filter((fecha) => !pedidas.has(fecha))))]
+      : [];
+
+    const nuevas = reemitidas.filter((r) => r.nueva).map((r) => r.nueva as string);
 
     return {
       success: true,
@@ -469,12 +486,21 @@ export class VacacionesService {
       estado,
       codes: filas.map((f) => f.Code),
       actualizados: porCambiar.length,
-      ...(arrastradas.length
+      ...(reemitidas.length ? { reemitidas } : {}),
+      ...(colapsado
         ? {
-            advertencia: `El registro de SAP también cubre estas fechas, que quedaron en ${nombreEstado}: ${arrastradas.join(', ')}.`,
-            fechas_arrastradas: arrastradas,
+            advertencia: 'Los días que quedan vigentes forman más de 4 tramos y SAP solo admite 4: ' +
+              'la boleta nueva se emitió como un rango corrido de la primera a la última fecha. ' +
+              'El total de días es correcto, pero el detalle del R-300 no lo refleja. Conviene revisarla.',
           }
-        : {}),
+        : nuevas.length
+          ? { advertencia: `La boleta cubría días que siguen vigentes, así que se reemitió. Nuevo N°: ${nuevas.join(', ')}.` }
+          : arrastradas.length
+            ? {
+                advertencia: `El registro de SAP también cubre estas fechas, que quedaron en ${nombreEstado}: ${arrastradas.join(', ')}.`,
+                fechas_arrastradas: arrastradas,
+              }
+            : {}),
     };
   }
 
