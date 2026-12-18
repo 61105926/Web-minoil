@@ -1,6 +1,6 @@
 import {
   BadRequestException, ConflictException, HttpException, Inject, Injectable,
-  ServiceUnavailableException, UnprocessableEntityException,
+  NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 
@@ -8,6 +8,10 @@ type Row = Record<string, any>;
 type Body = Record<string, any>;
 
 const ESTADOS = ['APROBADO', 'RECHAZADO', 'PRE-APROBADO'];
+/** @PLVCH guarda el estado en una letra. SAP no tiene equivalente de PRE-APROBADO. */
+const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
+/** Tope del OR de fechas contra U_COMMENT: dos meses de vacación es más que de sobra. */
+const MAX_FECHAS_SAP = 62;
 const SAP_DATE_FIELDS = ['FECHA', 'FROMDATE', 'TODATE', 'FROMDATE1', 'TODATE1', 'FROMDATE2', 'TODATE2',
   'FROMDATE3', 'TODATE3', 'FROMDATE4', 'TODATE4'];
 
@@ -355,5 +359,81 @@ export class VacacionesService {
       throw new HttpException({ success: false, message: 'Error al registrar la vacación' }, 500);
     }
     return { success: true, message: 'Vacación registrada correctamente', code };
+  }
+
+  /**
+   * Cambia el U_ESTADO de una vacación ya registrada en @PLVCH (p. ej. aprobada y luego rechazada).
+   * La fila se ubica por "code" cuando se conoce, o por las fechas que addVacation dejó en U_COMMENT.
+   * Siempre se acota a U_EMPID: un code ajeno no puede tocar el legajo de otro empleado.
+   */
+  async actualizarEstadoSap(body: Body) {
+    const empId = integer(body.emp_id, 'emp_id');
+    const nombreEstado = String(body.estado ?? '').toUpperCase();
+    const estado = SAP_ESTADOS[nombreEstado];
+    if (!estado) {
+      throw new BadRequestException(`El estado debe ser uno de: ${Object.keys(SAP_ESTADOS).join(', ')}.`);
+    }
+
+    const code = isBlank(body.code) ? null : text(body.code, 'code', 20);
+    // U_COMMENT guarda las fechas como DD-MM-AAAA; se acepta cualquier formato y se normaliza.
+    const fechas = [...new Set((Array.isArray(body.fechas) ? body.fechas : [])
+      .map((f: unknown) => toIsoDate(f))
+      .filter((f): f is string => f !== null)
+      .map((iso) => iso.split('-').reverse().join('-')))];
+
+    if (!code && !fechas.length) {
+      throw new BadRequestException('Indica el "code" de SAP o al menos una fecha válida en "fechas".');
+    }
+    if (fechas.length > MAX_FECHAS_SAP) {
+      throw new BadRequestException(`El campo fechas admite máximo ${MAX_FECHAS_SAP} fechas.`);
+    }
+
+    const filtro = code
+      ? { sql: '"Code" = ?', params: [code] as unknown[] }
+      : { sql: `(${fechas.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})`, params: fechas };
+
+    const filas = await this.query(
+      `SELECT "Code", "U_COMMENT", "U_ESTADO" FROM "BD_MINOIL_PROD"."@PLVCH"
+       WHERE "U_EMPID" = ? AND ${filtro.sql}`,
+      [empId, ...filtro.params], 'localizar @PLVCH');
+
+    if (!filas.length) {
+      throw new NotFoundException({
+        success: false,
+        message: 'No se encontró esa vacación en SAP. Puede que la aprobación nunca llegara a registrarse.',
+      });
+    }
+
+    // U_ESTADO es de la fila completa y una fila puede agrupar varias solicitudes del mismo
+    // empleado, así que avisamos si arrastramos fechas que nadie pidió cambiar.
+    const pedidas = new Set(fechas);
+    const arrastradas = fechas.length
+      ? [...new Set(filas.flatMap((f) => (String(f.U_COMMENT ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? [])
+          .filter((fecha) => !pedidas.has(fecha))))]
+      : [];
+
+    const porCambiar = filas.filter((f) => String(f.U_ESTADO ?? '') !== estado).map((f) => f.Code);
+    if (porCambiar.length) {
+      await this.query(
+        `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = ?
+         WHERE "U_EMPID" = ? AND "Code" IN (${porCambiar.map(() => '?').join(', ')})`,
+        [estado, empId, ...porCambiar], 'UPDATE estado @PLVCH');
+    }
+
+    return {
+      success: true,
+      message: porCambiar.length
+        ? `Vacación actualizada a ${nombreEstado} en SAP.`
+        : `La vacación ya estaba en ${nombreEstado} en SAP.`,
+      estado,
+      codes: filas.map((f) => f.Code),
+      actualizados: porCambiar.length,
+      ...(arrastradas.length
+        ? {
+            advertencia: `El registro de SAP también cubre estas fechas, que quedaron en ${nombreEstado}: ${arrastradas.join(', ')}.`,
+            fechas_arrastradas: arrastradas,
+          }
+        : {}),
+    };
   }
 }

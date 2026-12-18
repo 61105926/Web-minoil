@@ -123,6 +123,13 @@ export class LegacyApiController {
     return this.vacaciones.addVacation(input(req));
   }
 
+  /** Cambia el estado de una vacación ya registrada en SAP (aprobada y luego rechazada). */
+  @Post(['vacaciones/sap/estado', 'sap/estado'])
+  @HttpCode(200)
+  actualizarEstadoSap(@Req() req: Request) {
+    return this.vacaciones.actualizarEstadoSap(input(req));
+  }
+
   @Get(['recomendar-reemplazante', 'reemplazante-recomendado'])
   @Header('Cache-Control', 'no-store')
   recomendarReemplazante(@Req() req: Request) {
