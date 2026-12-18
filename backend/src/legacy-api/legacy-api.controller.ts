@@ -130,6 +130,13 @@ export class LegacyApiController {
     return this.vacaciones.actualizarEstadoSap(input(req));
   }
 
+  /** Rechaza algunos días de una vacación aprobada: anula la boleta de SAP y reemite el resto. */
+  @Post(['vacaciones/rechazo-parcial', 'rechazo-parcial'])
+  @HttpCode(200)
+  rechazoParcial(@Req() req: Request) {
+    return this.vacaciones.rechazoParcial(input(req));
+  }
+
   @Get(['recomendar-reemplazante', 'reemplazante-recomendado'])
   @Header('Cache-Control', 'no-store')
   recomendarReemplazante(@Req() req: Request) {

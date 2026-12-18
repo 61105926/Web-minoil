@@ -49,6 +49,40 @@ export function toIsoDate(value: unknown): string | null {
   return parts.join('-');
 }
 
+/**
+ * Agrupa fechas consecutivas en periodos, como espera @PLVCH / el reporte R-300.
+ * Devuelve a lo sumo 4 periodos; si hubiera más, SAP no tiene dónde ponerlos y la
+ * convención existente es registrar uno solo de la primera a la última fecha.
+ *
+ * `colapsado` avisa de ese caso: la boleta pasa a leerse como un tramo corrido que
+ * no se corresponde con los días reales, así que quien llame debe decidir qué hacer.
+ */
+export function periodosSap(fechasIso: string[]): { periodos: { desde: string; hasta: string; dias: number }[]; colapsado: boolean } {
+  const fechas = [...new Set(fechasIso)].sort();
+  if (!fechas.length) return { periodos: [], colapsado: false };
+
+  const DIA_MS = 86400000;
+  const ultimo = <T>(arr: T[]): T | undefined => arr[arr.length - 1];
+  const tramos: string[][] = [];
+  for (const fecha of fechas) {
+    const tramo = ultimo(tramos);
+    const previa = tramo && ultimo(tramo);
+    const consecutiva = previa
+      && Date.parse(`${fecha}T12:00:00Z`) - Date.parse(`${previa}T12:00:00Z`) === DIA_MS;
+    if (consecutiva && tramo) tramo.push(fecha);
+    else tramos.push([fecha]);
+  }
+
+  const fin = ultimo(fechas) as string;
+  if (tramos.length > 4) {
+    return { periodos: [{ desde: fechas[0], hasta: fin, dias: fechas.length }], colapsado: true };
+  }
+  return {
+    periodos: tramos.map((t) => ({ desde: t[0], hasta: ultimo(t) as string, dias: t.length })),
+    colapsado: false,
+  };
+}
+
 /** Separa listas que HANA devuelve concatenadas en una sola columna. */
 const splitList = (value: unknown, separator: string) =>
   String(value ?? '').split(separator).map((item) => item.trim());
@@ -442,5 +476,223 @@ export class VacacionesService {
           }
         : {}),
     };
+  }
+
+  /** Fechas DD-MM-AAAA que @PLVCH guarda dentro de U_COMMENT. */
+  private fechasDeComment(comment: unknown): string[] {
+    return (String(comment ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? []);
+  }
+
+  /** Reconstruye U_COMMENT quitando las fechas indicadas y conservando turnos y prefijo libre. */
+  private commentSin(comment: unknown, quitarDdmm: Set<string>): string {
+    return String(comment ?? '')
+      .split(', ')
+      .filter((parte) => {
+        const fecha = parte.match(/^(\d{2}-\d{2}-\d{4})/);
+        return !fecha || !quitarDdmm.has(fecha[1]);
+      })
+      .join(', ');
+  }
+
+  /**
+   * Rechaza algunos días de una vacación aprobada sin tocar el resto.
+   *
+   * En SAP no se edita un documento emitido: se anula la boleta y se emite una nueva con
+   * los días que siguen vigentes. Editar en el lugar obligaría a recalcular los periodos, y
+   * quitar días del medio puede generar más de 4 tramos, que es lo único que @PLVCH admite;
+   * al colapsarlos la boleta diría un rango corrido que no ocurrió, sin aviso ninguno.
+   *
+   * El orden es obligatorio: primero anular, después insertar. Al revés, el chequeo de
+   * duplicados rechaza la boleta nueva, porque la vieja todavía cubre esos mismos días.
+   * Si el INSERT falla se devuelve la vieja a 'A', o el empleado se quedaría sin nada.
+   */
+  async rechazoParcial(body: Body) {
+    const idSolicitud = integer(body.id_solicitud, 'id_solicitud');
+    const rechazadas = [...new Set(
+      (Array.isArray(body.fechas_rechazadas) ? body.fechas_rechazadas : [])
+        .map((f: unknown) => toIsoDate(f))
+        .filter((f): f is string => f !== null),
+    )];
+    if (!rechazadas.length) {
+      throw new BadRequestException('Indica al menos una fecha válida en "fechas_rechazadas".');
+    }
+    const comentario = isBlank(body.comentario) ? 'Días rechazados por el jefe' : String(body.comentario).slice(0, 200);
+
+    // 1. La solicitud y sus fechas reales. No se confía en el cliente para la lista completa.
+    const [solicitud] = await this.query(
+      `SELECT "EMP_ID", "ESTADO", "TIPO", "MANAGER_ID", "ANTIGUEDAD", "COMENTARIO"
+       FROM "MINOILDES"."VAC_SOLICITUD" WHERE "ID_SOLICITUD" = ?`,
+      [idSolicitud], 'VAC_SOLICITUD');
+    if (!solicitud) throw new NotFoundException(`No existe la solicitud ${idSolicitud}.`);
+    if (String(solicitud.ESTADO ?? '').toUpperCase() !== 'APROBADO') {
+      throw new BadRequestException(
+        `La solicitud ${idSolicitud} está en ${solicitud.ESTADO}. El rechazo parcial es solo para las aprobadas; ` +
+        'una que no se aprobó no tiene boleta en SAP y se rechaza por el camino normal.',
+      );
+    }
+
+    const detalle = await this.query(
+      `SELECT "FECHA", "TURNO", "OBSERVACION" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?`,
+      [idSolicitud], 'VAC_DETALLE_FECHAS');
+    const conIso = detalle
+      .map((d) => ({ turno: d.TURNO, observacion: d.OBSERVACION, iso: toIsoDate(d.FECHA) }))
+      .filter((d): d is { turno: unknown; observacion: unknown; iso: string } => d.iso !== null);
+    if (!conIso.length) throw new NotFoundException(`La solicitud ${idSolicitud} no tiene fechas registradas.`);
+
+    const todas = conIso.map((d) => d.iso);
+    const ajenas = rechazadas.filter((f) => !todas.includes(f));
+    if (ajenas.length) {
+      throw new BadRequestException(`Estas fechas no pertenecen a la solicitud ${idSolicitud}: ${ajenas.join(', ')}.`);
+    }
+
+    const setRechazadas = new Set(rechazadas);
+    const quedanLocal = conIso.filter((d) => !setRechazadas.has(d.iso));
+    const aDdmm = (iso: string) => iso.split('-').reverse().join('-');
+    const rechazadasDdmm = new Set(rechazadas.map(aDdmm));
+
+    // 2. Boleta vigente de SAP que cubre esas fechas.
+    const [boleta] = await this.query(
+      `SELECT * FROM "BD_MINOIL_PROD"."@PLVCH"
+       WHERE "U_EMPID" = ? AND ("U_ESTADO" IS NULL OR "U_ESTADO" <> 'R')
+       AND (${rechazadas.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})
+       ORDER BY "Code" DESC`,
+      [integer(solicitud.EMP_ID, 'emp_id'), ...rechazadas.map(aDdmm)], 'localizar boleta @PLVCH');
+
+    const resultadoSap = boleta
+      ? await this.reemitirBoleta(boleta, rechazadasDdmm)
+      : { estado: 'sin_registro' as const, anulada: null, nueva: null, colapsado: false };
+
+    // 3. Recién ahora la base local, con SAP ya resuelto (misma convención que la aprobación).
+    const nuevaSolicitud = await this.partirSolicitud(idSolicitud, solicitud, quedanLocal, comentario);
+
+    // @PLVCH solo tiene 4 casilleros de periodo. Si lo que queda son más tramos, la boleta
+    // se emite como un rango corrido que no ocurrió: hay que decirlo, no dejarlo pasar.
+    const advertencia = resultadoSap.colapsado
+      ? 'Los días que quedan forman más de 4 tramos y SAP solo admite 4: la boleta nueva se emitió como ' +
+        'un rango corrido de la primera a la última fecha. El total de días es correcto, pero el detalle ' +
+        'del R-300 no refleja los días sueltos. Conviene revisarla.'
+      : null;
+
+    return {
+      success: true,
+      message: quedanLocal.length
+        ? `Se rechazaron ${rechazadas.length} día(s). Quedan ${quedanLocal.length} vigente(s).`
+        : `Se rechazaron todos los días de la solicitud ${idSolicitud}.`,
+      solicitud_rechazada: idSolicitud,
+      solicitud_nueva: nuevaSolicitud,
+      fechas_rechazadas: rechazadas,
+      fechas_vigentes: quedanLocal.map((d) => d.iso),
+      sap: resultadoSap,
+      ...(advertencia ? { advertencia } : {}),
+    };
+  }
+
+  /** Anula la boleta y emite una nueva con lo que queda. Compensa si el INSERT falla. */
+  private async reemitirBoleta(boleta: Row, rechazadasDdmm: Set<string>) {
+    const code = String(boleta.Code);
+    const estadoPrevio = boleta.U_ESTADO ?? null;
+    const quedanDdmm = this.fechasDeComment(boleta.U_COMMENT).filter((f) => !rechazadasDdmm.has(f));
+
+    await this.query(
+      `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = 'R' WHERE "Code" = ?`,
+      [code], 'anular boleta @PLVCH');
+
+    if (!quedanDdmm.length) {
+      return { estado: 'anulada' as const, anulada: code, nueva: null, colapsado: false };
+    }
+
+    try {
+      const quedanIso = quedanDdmm.map((f) => f.split('-').reverse().join('-')).sort();
+      const { periodos, colapsado } = periodosSap(quedanIso);
+      const nuevo = await this.insertarBoletaDerivada(boleta, quedanIso, periodos, rechazadasDdmm);
+      return { estado: 'reemitida' as const, anulada: code, nueva: nuevo, colapsado };
+    } catch (error: any) {
+      // Devolver la boleta vieja a su estado anterior: si no, el empleado pierde todos los días.
+      await this.query(
+        `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = ? WHERE "Code" = ?`,
+        [estadoPrevio, code], 'revertir anulación @PLVCH');
+      throw new HttpException({
+        success: false,
+        message: 'No se pudo emitir la boleta nueva en SAP. La vacación quedó como estaba, sin cambios.',
+      }, 502);
+    }
+  }
+
+  /** Copia la boleta cambiando solo lo que depende de las fechas. */
+  private async insertarBoletaDerivada(
+    boleta: Row, quedanIso: string[], periodos: { desde: string; hasta: string; dias: number }[], rechazadasDdmm: Set<string>,
+  ) {
+    const [last] = await this.query(
+      'SELECT MAX("Code") AS LAST_CODE FROM "BD_MINOIL_PROD"."@PLVCH"', [], 'último Code @PLVCH');
+    const lastCode = last?.LAST_CODE;
+    const code = lastCode ? String(parseInt(lastCode, 10) + 1).padStart(8, '0') : '00000001';
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
+    const p = (i: number) => periodos[i];
+
+    const columns: [string, unknown][] = [
+      ['Code', code], ['Name', code], ['U_DOCVAC', Number(code)], ['U_FECHA', hoy], ['U_HORA', 0],
+      ['U_EMPID', boleta.U_EMPID],
+      ['U_COMMENT', this.commentSin(boleta.U_COMMENT, rechazadasDdmm)],
+      ['U_AUTOR', '0'],
+      ['U_FROMDATE', p(0)?.desde ?? null], ['U_TODATE', p(0)?.hasta ?? null],
+      ['U_NUMDIAS', quedanIso.length],
+      ['U_TIPO', boleta.U_TIPO ?? null], ['U_AUTORIZA', boleta.U_AUTORIZA ?? null],
+      ['U_ANIO', boleta.U_ANIO ?? null], ['U_BRANCH', boleta.U_BRANCH ?? null], ['U_DEPT', boleta.U_DEPT ?? null],
+      ['U_NAMEEMP', boleta.U_NAMEEMP ?? null], ['U_NAMECREA', boleta.U_NAMECREA ?? null],
+      ['U_NAMEAUTORIZ', boleta.U_NAMEAUTORIZ ?? null],
+      ['U_ESTADO', 'A'], ['U_STARTDATE', boleta.U_STARTDATE ?? null],
+      ['U_NUMDIAS1', p(0)?.dias ?? 0], ['U_NUMDIAS2', p(1)?.dias ?? 0],
+      ['U_NUMDIAS3', p(2)?.dias ?? 0], ['U_NUMDIAS4', p(3)?.dias ?? 0],
+      ['U_FROMDATE1', p(1)?.desde ?? null], ['U_TODATE1', p(1)?.hasta ?? null],
+      ['U_FROMDATE2', p(2)?.desde ?? null], ['U_TODATE2', p(2)?.hasta ?? null],
+      ['U_FROMDATE3', p(3)?.desde ?? null], ['U_TODATE3', p(3)?.hasta ?? null],
+      ['U_FROMDATE4', null], ['U_TODATE4', null],
+    ];
+
+    await this.db.query(
+      `INSERT INTO "BD_MINOIL_PROD"."@PLVCH" (${columns.map(([c]) => `"${c}"`).join(', ')})
+       VALUES (${columns.map(() => '?').join(', ')})`, columns.map(([, v]) => v), true);
+    return code;
+  }
+
+  /** Marca la solicitud como rechazada y crea una nueva, aprobada, con los días que quedan. */
+  private async partirSolicitud(idSolicitud: number, solicitud: Row, quedan: { turno: unknown; observacion: unknown; iso: string }[], comentario: string) {
+    await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)',
+      [idSolicitud, 'RECHAZADO', comentario.slice(0, 200)], 'VAC_ACTUALIZAR_ESTADO');
+
+    if (!quedan.length) return null;
+
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
+    const totalDias = quedan.reduce((sum, d) => sum + VacacionesService.diasPorTurno(d.turno), 0);
+
+    return this.db.transaction(async (query) => {
+      await query(
+        `INSERT INTO "MINOILDES"."VAC_SOLICITUD"
+         ("EMP_ID", "FECHA_SOLICITUD", "ESTADO", "TIPO", "TOTAL_DIAS", "COMENTARIO", "MANAGER_ID", "ANTIGUEDAD")
+         VALUES (?, TO_DATE(?, 'YYYY-MM-DD'), ?, ?, ?, ?, ?, ?)`,
+        [solicitud.EMP_ID, hoy, 'APROBADO', solicitud.TIPO, totalDias,
+          `Reemplaza a la solicitud ${idSolicitud}, con días rechazados`, solicitud.MANAGER_ID, solicitud.ANTIGUEDAD]);
+
+      const [{ ID: nuevoId }] = await query('SELECT MAX("ID_SOLICITUD") AS ID FROM "MINOILDES"."VAC_SOLICITUD"');
+
+      for (const d of quedan) {
+        await query(
+          `INSERT INTO "MINOILDES"."VAC_DETALLE_FECHAS" ("ID_SOLICITUD", "FECHA", "TURNO", "OBSERVACION")
+           VALUES (?, TO_DATE(?, 'YYYY-MM-DD'), ?, ?)`,
+          [nuevoId, d.iso, d.turno, optional(d.observacion)]);
+      }
+
+      // Los reemplazantes siguen siendo los mismos: la vacación es la misma, con menos días.
+      const reemplazantes = await query(
+        `SELECT "EMP_ID", "NOMBRE", "CARGO", "TELEFONO", "TIPO" FROM "MINOILDES"."VAC_REEMPLAZANTES"
+         WHERE "ID_SOLICITUD" = ?`, [idSolicitud]);
+      for (const r of reemplazantes) {
+        await query(
+          `INSERT INTO "MINOILDES"."VAC_REEMPLAZANTES" ("ID_SOLICITUD", "EMP_ID", "NOMBRE", "CARGO", "TELEFONO", "TIPO")
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [nuevoId, r.EMP_ID, r.NOMBRE, r.CARGO, r.TELEFONO, r.TIPO]);
+      }
+      return nuevoId;
+    });
   }
 }
