@@ -404,15 +404,22 @@ export class VacacionesService {
       });
     }
 
+    // El SELECT de arriba no filtra por estado a propósito, porque hace falta distinguir
+    // "no existe" de "ya estaba así". Pero solo las filas que de verdad cambian cuentan.
+    const aCambiar = filas.filter((f) => String(f.U_ESTADO ?? '') !== estado);
+    const porCambiar = aCambiar.map((f) => f.Code);
+
     // U_ESTADO es de la fila completa y una fila puede agrupar varias solicitudes del mismo
-    // empleado, así que avisamos si arrastramos fechas que nadie pidió cambiar.
+    // empleado, así que avisamos si arrastramos fechas que nadie pidió cambiar. Se mira solo
+    // `aCambiar`: una fila que no se toca no arrastra nada, y avisar por ella es falsa alarma
+    // (pasaba al rechazar una solicitud que nunca se aprobó, cuando ya existía una fila 'R'
+    // vieja con más fechas).
     const pedidas = new Set(fechas);
     const arrastradas = fechas.length
-      ? [...new Set(filas.flatMap((f) => (String(f.U_COMMENT ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? [])
+      ? [...new Set(aCambiar.flatMap((f) => (String(f.U_COMMENT ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? [])
           .filter((fecha) => !pedidas.has(fecha))))]
       : [];
 
-    const porCambiar = filas.filter((f) => String(f.U_ESTADO ?? '') !== estado).map((f) => f.Code);
     if (porCambiar.length) {
       await this.query(
         `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = ?
