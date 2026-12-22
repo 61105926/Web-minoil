@@ -7,13 +7,18 @@ import { DatabaseService } from '../database/database.service';
 type Row = Record<string, any>;
 type Body = Record<string, any>;
 
-const ESTADOS = ['APROBADO', 'RECHAZADO', 'PRE-APROBADO'];
-/** @PLVCH guarda el estado en una letra. SAP no tiene equivalente de PRE-APROBADO. */
+/**
+ * PRE-APROBADO se retiró del flujo: ya no se puede poner. Las solicitudes viejas que
+ * quedaron en ese estado se siguen leyendo y se tratan como pendientes, así que no
+ * desaparecen de la bandeja ni hay que migrarlas.
+ */
+const ESTADOS = ['APROBADO', 'RECHAZADO'];
+/** @PLVCH guarda el estado en una letra. */
 const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
 /** Tope del OR de fechas contra U_COMMENT: dos meses de vacación es más que de sobra. */
 const MAX_FECHAS_SAP = 62;
 /** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
-const ESTADOS_QUE_APRUEBAN = ['APROBADO', 'PRE-APROBADO'];
+const ESTADOS_QUE_APRUEBAN = ['APROBADO'];
 const SAP_DATE_FIELDS = ['FECHA', 'FROMDATE', 'TODATE', 'FROMDATE1', 'TODATE1', 'FROMDATE2', 'TODATE2',
   'FROMDATE3', 'TODATE3', 'FROMDATE4', 'TODATE4'];
 
@@ -184,7 +189,7 @@ export class VacacionesService {
     const comentario = isBlank(body.comentario) ? '' : String(body.comentario);
     if (comentario.length > 200) throw new BadRequestException('El comentario admite máximo 200 caracteres.');
 
-    if (ESTADOS_QUE_APRUEBAN.includes(estado)) await this.verificarNoVencida(idSolicitud, estado);
+    if (ESTADOS_QUE_APRUEBAN.includes(estado)) await this.verificarNoVencida(idSolicitud);
 
     await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)', [idSolicitud, estado, comentario],
       'VAC_ACTUALIZAR_ESTADO');
@@ -201,7 +206,7 @@ export class VacacionesService {
    * Basta un día vencido para frenar toda la solicitud, porque la boleta se
    * emite entera y no hay manera de aprobar solo los días que siguen vigentes.
    */
-  private async verificarNoVencida(idSolicitud: number, estado: string) {
+  private async verificarNoVencida(idSolicitud: number) {
     const detalle = await this.query(
       'SELECT "FECHA" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?',
       [idSolicitud], 'VAC_DETALLE_FECHAS');
@@ -225,7 +230,7 @@ export class VacacionesService {
         'y la boleta de SAP se emite entera.';
 
     throw new BadRequestException(
-      `No se puede ${estado === 'APROBADO' ? 'aprobar' : 'preaprobar'} la solicitud ${idSolicitud}: está vencida. ` +
+      `No se puede aprobar la solicitud ${idSolicitud}: está vencida. ` +
       `${porque} Si todavía quedan días por venir, rechazala para que el empleado los vuelva a solicitar.`,
     );
   }
