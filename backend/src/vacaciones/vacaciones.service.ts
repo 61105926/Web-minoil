@@ -12,6 +12,8 @@ const ESTADOS = ['APROBADO', 'RECHAZADO', 'PRE-APROBADO'];
 const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
 /** Tope del OR de fechas contra U_COMMENT: dos meses de vacación es más que de sobra. */
 const MAX_FECHAS_SAP = 62;
+/** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
+const ESTADOS_QUE_APRUEBAN = ['APROBADO', 'PRE-APROBADO'];
 const SAP_DATE_FIELDS = ['FECHA', 'FROMDATE', 'TODATE', 'FROMDATE1', 'TODATE1', 'FROMDATE2', 'TODATE2',
   'FROMDATE3', 'TODATE3', 'FROMDATE4', 'TODATE4'];
 
@@ -35,6 +37,14 @@ function integer(value: unknown, field: string): number {
 
 /** Normaliza AAAA-MM-DD, DD-MM-AAAA o DD/MM/AAAA (con hora opcional) a AAAA-MM-DD; null si no es una fecha. */
 export function toIsoDate(value: unknown): string | null {
+  // El driver de HANA entrega las columnas DATE como texto, pero si alguna vez
+  // devolviera Date, String() de un Date no cae en ninguno de los formatos de
+  // abajo y esto retornaría null. Para una guarda de seguridad eso falla
+  // abierto, así que se normaliza antes.
+  if (value instanceof Date) {
+    if (isNaN(value.getTime())) return null;
+    return value.toLocaleDateString('en-CA');
+  }
   const raw = String(value ?? '').trim();
   let match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
   let parts = match ? [match[1], match[2], match[3]] : null;
@@ -174,9 +184,50 @@ export class VacacionesService {
     const comentario = isBlank(body.comentario) ? '' : String(body.comentario);
     if (comentario.length > 200) throw new BadRequestException('El comentario admite máximo 200 caracteres.');
 
+    if (ESTADOS_QUE_APRUEBAN.includes(estado)) await this.verificarNoVencida(idSolicitud, estado);
+
     await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)', [idSolicitud, estado, comentario],
       'VAC_ACTUALIZAR_ESTADO');
     return { success: true, message: 'Solicitud actualizada correctamente', data: { id_solicitud: idSolicitud, estado } };
+  }
+
+  /**
+   * Impide aprobar o preaprobar una solicitud cuyos días ya pasaron.
+   *
+   * La boleta de @PLVCH alimenta el R-300, así que aprobar tarde la dejaría
+   * con fecha vieja. Rechazar sí se permite: es la única forma que tiene la
+   * jefatura de limpiar las pendientes que quedaron de campañas anteriores.
+   *
+   * Basta un día vencido para frenar toda la solicitud, porque la boleta se
+   * emite entera y no hay manera de aprobar solo los días que siguen vigentes.
+   */
+  private async verificarNoVencida(idSolicitud: number, estado: string) {
+    const detalle = await this.query(
+      'SELECT "FECHA" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?',
+      [idSolicitud], 'VAC_DETALLE_FECHAS');
+
+    const fechas = detalle
+      .map((d) => toIsoDate(d.FECHA))
+      .filter((f): f is string => f !== null)
+      .sort();
+    // Sin fechas reconocibles no se bloquea: antes dejar pasar que trabar a la jefatura.
+    if (!fechas.length) return;
+
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
+    const vencidas = fechas.filter((f) => f < hoy);
+    if (!vencidas.length) return;
+
+    const dmy = (iso: string) => iso.split('-').reverse().join('/');
+    const rango = fechas.length > 1 ? `${dmy(fechas[0])} a ${dmy(fechas[fechas.length - 1])}` : dmy(fechas[0]);
+    const porque = vencidas.length === fechas.length
+      ? `${fechas.length === 1 ? 'Su fecha ya pasó' : 'Todas sus fechas ya pasaron'} (${rango}).`
+      : `${vencidas.length} de sus ${fechas.length} días ya pasaron (desde ${dmy(vencidas[0])}), ` +
+        'y la boleta de SAP se emite entera.';
+
+    throw new BadRequestException(
+      `No se puede ${estado === 'APROBADO' ? 'aprobar' : 'preaprobar'} la solicitud ${idSolicitud}: está vencida. ` +
+      `${porque} Si todavía quedan días por venir, rechazala para que el empleado los vuelva a solicitar.`,
+    );
   }
 
   /** Agrupa las filas (una por fecha) en solicitudes con su arreglo de fechas. */
