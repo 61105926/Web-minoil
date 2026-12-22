@@ -477,8 +477,11 @@ export class VacacionesService {
       ? { sql: '"Code" = ?', params: [code] as unknown[] }
       : { sql: `(${fechas.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})`, params: fechas };
 
+    // SELECT *, no solo las tres columnas que se miran acá: si la boleta cubre días
+    // vigentes hay que reemitirla, y reemitirBoleta copia todos los metadatos de la fila
+    // (U_EMPID incluido). Con un SELECT acotado la boleta nueva saldría sin empleado.
     const filas = await this.query(
-      `SELECT "Code", "U_COMMENT", "U_ESTADO" FROM "BD_MINOIL_PROD"."@PLVCH"
+      `SELECT * FROM "BD_MINOIL_PROD"."@PLVCH"
        WHERE "U_EMPID" = ? AND ${filtro.sql}`,
       [empId, ...filtro.params], 'localizar @PLVCH');
 
