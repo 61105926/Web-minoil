@@ -19,6 +19,11 @@ const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
 const MAX_FECHAS_SAP = 62;
 /** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
 const ESTADOS_QUE_APRUEBAN = ['APROBADO'];
+
+/** Hoy en La Paz, como AAAA-MM-DD. Un solo criterio para todas las guardas. */
+const hoyLaPaz = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
+
+const dmy = (iso: string) => iso.split('-').reverse().join('/');
 const SAP_DATE_FIELDS = ['FECHA', 'FROMDATE', 'TODATE', 'FROMDATE1', 'TODATE1', 'FROMDATE2', 'TODATE2',
   'FROMDATE3', 'TODATE3', 'FROMDATE4', 'TODATE4'];
 
@@ -190,6 +195,7 @@ export class VacacionesService {
     if (comentario.length > 200) throw new BadRequestException('El comentario admite máximo 200 caracteres.');
 
     if (ESTADOS_QUE_APRUEBAN.includes(estado)) await this.verificarNoVencida(idSolicitud);
+    if (estado === 'RECHAZADO') await this.verificarRechazable(idSolicitud);
 
     await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)', [idSolicitud, estado, comentario],
       'VAC_ACTUALIZAR_ESTADO');
@@ -207,22 +213,11 @@ export class VacacionesService {
    * emite entera y no hay manera de aprobar solo los días que siguen vigentes.
    */
   private async verificarNoVencida(idSolicitud: number) {
-    const detalle = await this.query(
-      'SELECT "FECHA" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?',
-      [idSolicitud], 'VAC_DETALLE_FECHAS');
-
-    const fechas = detalle
-      .map((d) => toIsoDate(d.FECHA))
-      .filter((f): f is string => f !== null)
-      .sort();
+    const { fechas, vencidas } = await this.fechasDeSolicitud(idSolicitud);
     // Sin fechas reconocibles no se bloquea: antes dejar pasar que trabar a la jefatura.
     if (!fechas.length) return;
-
-    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
-    const vencidas = fechas.filter((f) => f < hoy);
     if (!vencidas.length) return;
 
-    const dmy = (iso: string) => iso.split('-').reverse().join('/');
     const rango = fechas.length > 1 ? `${dmy(fechas[0])} a ${dmy(fechas[fechas.length - 1])}` : dmy(fechas[0]);
     const porque = vencidas.length === fechas.length
       ? `${fechas.length === 1 ? 'Su fecha ya pasó' : 'Todas sus fechas ya pasaron'} (${rango}).`
@@ -232,6 +227,84 @@ export class VacacionesService {
     throw new BadRequestException(
       `No se puede aprobar la solicitud ${idSolicitud}: está vencida. ` +
       `${porque} Si todavía quedan días por venir, rechazala para que el empleado los vuelva a solicitar.`,
+    );
+  }
+
+  /** Fechas de la solicitud (ISO, ordenadas) y cuáles ya pasaron. */
+  private async fechasDeSolicitud(idSolicitud: number) {
+    const detalle = await this.query(
+      'SELECT "FECHA" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?',
+      [idSolicitud], 'VAC_DETALLE_FECHAS');
+
+    const fechas = detalle
+      .map((d) => toIsoDate(d.FECHA))
+      .filter((f): f is string => f !== null)
+      .sort();
+
+    const hoy = hoyLaPaz();
+    return { fechas, vencidas: fechas.filter((f) => f < hoy) };
+  }
+
+  /**
+   * Impide rechazar una vacación aprobada cuyos días ya pasaron.
+   *
+   * El empleado ya se tomó esos días y la boleta de @PLVCH los respalda. Anularla
+   * ahora deja el R-300 diciendo que nunca se gozaron, que es reescribir el pasado:
+   * los días vuelven al saldo y la planilla deja de cuadrar con lo que de verdad
+   * ocurrió. Aprobar tarde ya estaba frenado; esto cierra el lado opuesto.
+   *
+   * Solo frena a las aprobadas. Una pendiente vencida se sigue pudiendo rechazar:
+   * es la única salida que tiene la jefatura para limpiar lo que quedó colgado de
+   * campañas anteriores, y ahí no hay boleta que anular.
+   */
+  private async verificarRechazable(idSolicitud: number) {
+    const [solicitud] = await this.query(
+      'SELECT "ESTADO" FROM "MINOILDES"."VAC_SOLICITUD" WHERE "ID_SOLICITUD" = ?',
+      [idSolicitud], 'VAC_SOLICITUD');
+    // Que la inexistencia la resuelva el procedimiento, como venía haciendo.
+    if (!solicitud) return;
+    if (String(solicitud.ESTADO ?? '').toUpperCase() !== 'APROBADO') return;
+
+    const { fechas, vencidas } = await this.fechasDeSolicitud(idSolicitud);
+    if (!fechas.length || !vencidas.length) return;
+
+    const porque = vencidas.length === fechas.length
+      ? `${fechas.length === 1 ? 'Su fecha ya pasó' : 'Todas sus fechas ya pasaron'} ` +
+        `(${vencidas.map(dmy).join(', ')}).`
+      : `${vencidas.length} de sus ${fechas.length} días ya pasaron (${vencidas.map(dmy).join(', ')}), ` +
+        'y la boleta se anula entera.';
+
+    throw new BadRequestException(
+      `No se puede rechazar la solicitud ${idSolicitud}: ya está aprobada y esos días se tomaron. ` +
+      `${porque} Anular la boleta ahora dejaría el R-300 diciendo que nunca se gozaron. ` +
+      'Si el empleado no llegó a tomarlos, corregilo en SAP.',
+    );
+  }
+
+  /**
+   * Mismo criterio, pero sobre las filas de @PLVCH: acá no hay ID_SOLICITUD, solo la
+   * boleta. Toda fila de @PLVCH es por definición una aprobación, así que no hace
+   * falta mirar estado: si cubre un día que ya pasó, no se anula.
+   */
+  private verificarBoletaRechazable(filas: Row[]) {
+    const columnas = ['U_FROMDATE', 'U_TODATE',
+      'U_FROMDATE1', 'U_TODATE1', 'U_FROMDATE2', 'U_TODATE2',
+      'U_FROMDATE3', 'U_TODATE3', 'U_FROMDATE4', 'U_TODATE4'];
+
+    const fechas = [...new Set(filas
+      .flatMap((f) => columnas.map((c) => toIsoDate(f[c])))
+      .filter((f): f is string => f !== null))].sort();
+    // Sin fechas legibles no se bloquea, igual que en la guarda de aprobación.
+    if (!fechas.length) return;
+
+    const vencidas = fechas.filter((f) => f < hoyLaPaz());
+    if (!vencidas.length) return;
+
+    throw new BadRequestException(
+      'No se puede anular esta boleta: cubre días que ya pasaron ' +
+      `(${vencidas.map(dmy).join(', ')}). El empleado ya se tomó esas vacaciones, así que ` +
+      'anularla dejaría el R-300 diciendo que nunca se gozaron. Si no llegó a tomarlas, ' +
+      'corregilo en SAP.',
     );
   }
 
@@ -497,6 +570,8 @@ export class VacacionesService {
       });
     }
 
+    if (nombreEstado === 'RECHAZADO') this.verificarBoletaRechazable(filas);
+
     // El SELECT de arriba no filtra por estado a propósito, porque hace falta distinguir
     // "no existe" de "ya estaba así". Pero solo las filas que de verdad cambian cuentan.
     const aCambiar = filas.filter((f) => String(f.U_ESTADO ?? '') !== estado);
@@ -628,6 +703,18 @@ export class VacacionesService {
     const ajenas = rechazadas.filter((f) => !todas.includes(f));
     if (ajenas.length) {
       throw new BadRequestException(`Estas fechas no pertenecen a la solicitud ${idSolicitud}: ${ajenas.join(', ')}.`);
+    }
+
+    // Acá el rechazo es por fecha, así que se mira solo lo que se está rechazando:
+    // en una solicitud mitad pasada y mitad por venir, los días futuros siguen siendo
+    // rechazables y los ya tomados no.
+    const yaTomadas = rechazadas.filter((f) => f < hoyLaPaz()).sort();
+    if (yaTomadas.length) {
+      throw new BadRequestException(
+        `Estos días ya pasaron y la solicitud está aprobada, así que el empleado ya se los tomó: ` +
+        `${yaTomadas.map(dmy).join(', ')}. Anular la boleta dejaría el R-300 diciendo que nunca se ` +
+        'gozaron. Si no llegó a tomarlos, corregilo en SAP.',
+      );
     }
 
     const setRechazadas = new Set(rechazadas);
