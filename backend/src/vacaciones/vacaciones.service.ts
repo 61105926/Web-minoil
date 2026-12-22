@@ -1,8 +1,10 @@
 import {
-  BadRequestException, ConflictException, HttpException, Inject, Injectable,
+  BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger,
   NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
+import { NotificacionesService } from '../notificaciones/notificaciones.service';
+import type { TipoEvento } from '../notificaciones/notificaciones.types';
 
 type Row = Record<string, any>;
 type Body = Record<string, any>;
@@ -109,7 +111,12 @@ const splitList = (value: unknown, separator: string) =>
 
 @Injectable()
 export class VacacionesService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  private readonly log = new Logger('Vacaciones');
+
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    private readonly notificaciones: NotificacionesService,
+  ) {}
 
   private async query(sql: string, params: unknown[], label: string): Promise<Row[]> {
     try {
@@ -199,6 +206,10 @@ export class VacacionesService {
 
     await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)', [idSolicitud, estado, comentario],
       'VAC_ACTUALIZAR_ESTADO');
+
+    // Después del cambio, nunca antes: el aviso cuenta un hecho, no una intención.
+    await this.derivarCambioDeEstado(idSolicitud, estado, comentario);
+
     return { success: true, message: 'Solicitud actualizada correctamente', data: { id_solicitud: idSolicitud, estado } };
   }
 
@@ -228,6 +239,57 @@ export class VacacionesService {
       `No se puede aprobar la solicitud ${idSolicitud}: está vencida. ` +
       `${porque} Si todavía quedan días por venir, rechazala para que el empleado los vuelva a solicitar.`,
     );
+  }
+
+  /**
+   * Datos que el evento necesita de la solicitud: a quién avisarle y por qué días.
+   * null cuando la solicitud no existe, que es cuando no hay nada que avisar.
+   *
+   * El nombre sale de OHEM con LEFT JOIN a propósito: si el empleado no estuviera en
+   * SAP, el aviso igual tiene que salir con el emp_id, no desaparecer.
+   */
+  private async contextoDeNotificacion(idSolicitud: number) {
+    const [fila] = await this.query(
+      `SELECT s."EMP_ID", s."TIPO", e."firstName" || ' ' || e."lastName" AS "NOMBRE"
+       FROM "MINOILDES"."VAC_SOLICITUD" s
+       LEFT JOIN "BD_MINOIL_PROD"."OHEM" e ON e."empID" = s."EMP_ID"
+       WHERE s."ID_SOLICITUD" = ?`,
+      [idSolicitud], 'contexto de notificación');
+    if (!fila) return null;
+
+    const { fechas } = await this.fechasDeSolicitud(idSolicitud);
+    return {
+      emp_id: String(fila.EMP_ID ?? ''),
+      nombre: String(fila.NOMBRE ?? '').trim() || `Empleado #${fila.EMP_ID}`,
+      tipo_solicitud: fila.TIPO ?? null,
+      fechas,
+    };
+  }
+
+  /**
+   * Deriva el cambio de estado al proyecto de notificaciones.
+   *
+   * No se deriva desde actualizarEstadoSap: ese endpoint es el espejo en SAP de un
+   * rechazo que este camino ya avisó, y emitir en los dos mandaría el aviso duplicado.
+   *
+   * Si falla, se registra y se sigue. El estado ya cambió en la base: devolverle un
+   * error al llamador le haría creer que la aprobación no salió, que es peor que un
+   * aviso perdido.
+   */
+  private async derivarCambioDeEstado(idSolicitud: number, estado: string, comentario: string) {
+    const tipo: TipoEvento | null =
+      estado === 'APROBADO' ? 'vacacion.aprobada'
+      : estado === 'RECHAZADO' ? 'vacacion.rechazada'
+      : null;
+    if (!tipo) return;
+
+    try {
+      const ctx = await this.contextoDeNotificacion(idSolicitud);
+      if (!ctx) return;
+      await this.notificaciones.emitir({ tipo, id_solicitud: idSolicitud, comentario, ...ctx });
+    } catch (e) {
+      this.log.warn(`No se pudo derivar ${tipo} de la solicitud ${idSolicitud}: ${(e as Error)?.message ?? e}`);
+    }
   }
 
   /** Fechas de la solicitud (ISO, ordenadas) y cuáles ya pasaron. */
@@ -744,6 +806,24 @@ export class VacacionesService {
         'un rango corrido de la primera a la última fecha. El total de días es correcto, pero el detalle ' +
         'del R-300 no refleja los días sueltos. Conviene revisarla.'
       : null;
+
+    // El rechazo parcial es su propio hecho: no es "la rechazaron", es "le sacaron
+    // estos días". El servicio de notificaciones necesita las dos listas para redactarlo.
+    try {
+      const ctx = await this.contextoDeNotificacion(idSolicitud);
+      if (ctx) {
+        await this.notificaciones.emitir({
+          tipo: 'vacacion.dias_rechazados',
+          id_solicitud: idSolicitud,
+          comentario,
+          ...ctx,
+          fechas_rechazadas: rechazadas,
+          fechas_vigentes: quedanLocal.map((d) => d.iso),
+        });
+      }
+    } catch (e) {
+      this.log.warn(`No se pudo derivar el rechazo parcial de ${idSolicitud}: ${(e as Error)?.message ?? e}`);
+    }
 
     return {
       success: true,
