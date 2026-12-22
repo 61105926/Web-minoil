@@ -242,27 +242,30 @@ export class VacacionesService {
   }
 
   /**
-   * Datos que el evento necesita de la solicitud: a quién avisarle y por qué días.
-   * null cuando la solicitud no existe, que es cuando no hay nada que avisar.
+   * Datos que el evento necesita de la solicitud. null cuando no existe.
    *
-   * El nombre sale de OHEM con LEFT JOIN a propósito: si el empleado no estuviera en
-   * SAP, el aviso igual tiene que salir con el emp_id, no desaparecer.
+   * No se busca el nombre ni el contacto: el Hub tiene su propio directorio de
+   * personas y nosotros solo decimos a quién nos referimos. TOTAL_DIAS sale de la
+   * base y no de contar fechas, porque hay medios días.
    */
   private async contextoDeNotificacion(idSolicitud: number) {
     const [fila] = await this.query(
-      `SELECT s."EMP_ID", s."TIPO", e."firstName" || ' ' || e."lastName" AS "NOMBRE"
-       FROM "MINOILDES"."VAC_SOLICITUD" s
-       LEFT JOIN "BD_MINOIL_PROD"."OHEM" e ON e."empID" = s."EMP_ID"
-       WHERE s."ID_SOLICITUD" = ?`,
+      `SELECT "EMP_ID", "TIPO", "TOTAL_DIAS" FROM "MINOILDES"."VAC_SOLICITUD"
+       WHERE "ID_SOLICITUD" = ?`,
       [idSolicitud], 'contexto de notificación');
     if (!fila) return null;
 
     const { fechas } = await this.fechasDeSolicitud(idSolicitud);
+    if (!fechas.length) return null;
+
+    const dias = Number(fila.TOTAL_DIAS);
     return {
-      emp_id: String(fila.EMP_ID ?? ''),
-      nombre: String(fila.NOMBRE ?? '').trim() || `Empleado #${fila.EMP_ID}`,
-      tipo_solicitud: fila.TIPO ?? null,
+      empId: String(fila.EMP_ID ?? ''),
+      tipoSolicitud: fila.TIPO ?? null,
       fechas,
+      // Si TOTAL_DIAS viniera vacío, contar fechas es la mejor aproximación: el
+      // esquema del Hub exige un número positivo y un 0 haría fallar el evento.
+      dias: Number.isFinite(dias) && dias > 0 ? dias : fechas.length,
     };
   }
 
@@ -278,15 +281,15 @@ export class VacacionesService {
    */
   private async derivarCambioDeEstado(idSolicitud: number, estado: string, comentario: string) {
     const tipo: TipoEvento | null =
-      estado === 'APROBADO' ? 'vacacion.aprobada'
-      : estado === 'RECHAZADO' ? 'vacacion.rechazada'
+      estado === 'APROBADO' ? 'rrhh.vacaciones.aprobada'
+      : estado === 'RECHAZADO' ? 'rrhh.vacaciones.rechazada'
       : null;
     if (!tipo) return;
 
     try {
       const ctx = await this.contextoDeNotificacion(idSolicitud);
       if (!ctx) return;
-      await this.notificaciones.emitir({ tipo, id_solicitud: idSolicitud, comentario, ...ctx });
+      await this.notificaciones.solicitudResuelta({ tipo, solicitudId: idSolicitud, comentario, ...ctx });
     } catch (e) {
       this.log.warn(`No se pudo derivar ${tipo} de la solicitud ${idSolicitud}: ${(e as Error)?.message ?? e}`);
     }
@@ -812,13 +815,12 @@ export class VacacionesService {
     try {
       const ctx = await this.contextoDeNotificacion(idSolicitud);
       if (ctx) {
-        await this.notificaciones.emitir({
-          tipo: 'vacacion.dias_rechazados',
-          id_solicitud: idSolicitud,
+        await this.notificaciones.diasRechazados({
+          empId: ctx.empId,
+          solicitudId: idSolicitud,
+          rechazadas,
+          vigentes: quedanLocal.map((d) => d.iso),
           comentario,
-          ...ctx,
-          fechas_rechazadas: rechazadas,
-          fechas_vigentes: quedanLocal.map((d) => d.iso),
         });
       }
     } catch (e) {
