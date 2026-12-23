@@ -21,6 +21,11 @@ const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
 const MAX_FECHAS_SAP = 62;
 /** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
 const ESTADOS_QUE_APRUEBAN = ['APROBADO'];
+/**
+ * Lo que la jefatura todavía tiene que aprobar, como lo muestra su panel. Las nuevas
+ * entran en PROCESO; PRE-APROBADO y PREAPROBADO son de antes y siguen pendientes.
+ */
+const ESTADOS_SIN_APROBAR = ['PROCESO', 'PENDIENTE', 'PRE-APROBADO', 'PREAPROBADO'];
 
 /** Hoy en La Paz, como AAAA-MM-DD. Un solo criterio para todas las guardas. */
 const hoyLaPaz = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
@@ -311,31 +316,37 @@ export class VacacionesService {
   }
 
   /**
-   * Solicitudes aprobadas cuyo primer día es `fecha` (AAAA-MM-DD), con sus fechas y días.
-   * Es lo que lee el recordatorio del día anterior.
+   * Solicitudes cuyo primer día es `fecha` (AAAA-MM-DD) y que siguen en pie, aprobadas o
+   * todavía sin aprobar, con sus fechas y días. Es lo que lee el aviso del día anterior.
    *
    * Un rechazo parcial deja la original en RECHAZADO y crea otra aprobada con los días
    * que quedan, así que acá solo aparecen días vigentes.
    */
   async solicitudesQueEmpiezan(fecha: string) {
+    const estados = ['APROBADO', ...ESTADOS_SIN_APROBAR];
     const filas = await this.query(
-      `SELECT s."ID_SOLICITUD", s."EMP_ID", s."TOTAL_DIAS", d."FECHA"
+      `SELECT s."ID_SOLICITUD", s."EMP_ID", s."TOTAL_DIAS", s."ESTADO", d."FECHA"
        FROM "MINOILDES"."VAC_SOLICITUD" s
        JOIN "MINOILDES"."VAC_DETALLE_FECHAS" d ON d."ID_SOLICITUD" = s."ID_SOLICITUD"
-       WHERE UPPER(s."ESTADO") = 'APROBADO'
+       WHERE UPPER(TRIM(s."ESTADO")) IN (${estados.map(() => '?').join(', ')})
          AND s."ID_SOLICITUD" IN (
            SELECT "ID_SOLICITUD" FROM "MINOILDES"."VAC_DETALLE_FECHAS"
            GROUP BY "ID_SOLICITUD"
            HAVING MIN("FECHA") = TO_DATE(?, 'YYYY-MM-DD'))`,
-      [fecha], 'vacaciones que empiezan');
+      [...estados, fecha], 'vacaciones que empiezan');
 
-    const porSolicitud = new Map<number, { empId: string; totalDias: number; fechas: Set<string> }>();
+    const porSolicitud = new Map<number, { empId: string; totalDias: number; aprobada: boolean; fechas: Set<string> }>();
     for (const fila of filas) {
       const id = Number(fila.ID_SOLICITUD);
       const iso = toIsoDate(fila.FECHA);
       if (!Number.isInteger(id) || id <= 0 || !iso) continue;
       if (!porSolicitud.has(id)) {
-        porSolicitud.set(id, { empId: String(fila.EMP_ID ?? '').trim(), totalDias: Number(fila.TOTAL_DIAS), fechas: new Set() });
+        porSolicitud.set(id, {
+          empId: String(fila.EMP_ID ?? '').trim(),
+          totalDias: Number(fila.TOTAL_DIAS),
+          aprobada: String(fila.ESTADO ?? '').trim().toUpperCase() === 'APROBADO',
+          fechas: new Set(),
+        });
       }
       porSolicitud.get(id)!.fechas.add(iso);
     }
@@ -346,7 +357,7 @@ export class VacacionesService {
       if (!s.empId || fechas[0] !== fecha) return [];
       // Como en contextoDeNotificacion: manda TOTAL_DIAS, porque hay medios días.
       const dias = Number.isFinite(s.totalDias) && s.totalDias > 0 ? s.totalDias : fechas.length;
-      return [{ solicitudId, empId: s.empId, fechas, dias }];
+      return [{ solicitudId, empId: s.empId, fechas, dias, aprobada: s.aprobada }];
     });
   }
 

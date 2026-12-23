@@ -13,7 +13,8 @@ export type TipoEvento =
   | 'rrhh.vacaciones.aprobada'
   | 'rrhh.vacaciones.rechazada'
   | 'rrhh.vacaciones.dias_rechazados'
-  | 'rrhh.vacaciones.recordatorio';
+  | 'rrhh.vacaciones.recordatorio'
+  | 'rrhh.vacaciones.sin_aprobar';
 
 /**
  * A quién se refiere el evento.
@@ -48,7 +49,10 @@ export interface DatosDiasRechazados {
   comentario?: string;
 }
 
-/** Datos de rrhh.vacaciones.recordatorio: mañana empieza esta vacación aprobada. */
+/**
+ * Datos de rrhh.vacaciones.recordatorio (mañana empieza esta vacación aprobada) y de
+ * rrhh.vacaciones.sin_aprobar (mañana empieza y todavía no la aprobaron).
+ */
 export interface DatosRecordatorio {
   solicitudId: number;
   /** ISO AAAA-MM-DD, ordenadas; la primera es mañana. */

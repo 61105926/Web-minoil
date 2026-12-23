@@ -87,16 +87,21 @@ export class NotificacionesService {
       `${datos.solicitudId}:${datos.rechazadas.join(',')}`);
   }
 
-  /** Mañana empieza esta vacación aprobada: el recordatorio del día anterior. */
+  /**
+   * El aviso del día anterior a una vacación. Si está aprobada, que mañana empieza; si
+   * todavía no, que coordine con su supervisor para que la apruebe.
+   */
   async recordatorio(datos: {
     empId: string | number;
     solicitudId: number;
     fechas: string[];
     dias: number;
+    aprobada: boolean;
   }): Promise<ResultadoPublicacion> {
     const data: DatosRecordatorio = { solicitudId: datos.solicitudId, fechas: datos.fechas, dias: datos.dias };
+    const tipo = datos.aprobada ? 'rrhh.vacaciones.recordatorio' : 'rrhh.vacaciones.sin_aprobar';
     // La solicitud y su primer día: si el job corre de nuevo (un reinicio, otra réplica), el Hub no lo duplica.
-    return this.publicar('rrhh.vacaciones.recordatorio', datos.empId, data, `${datos.solicitudId}:${datos.fechas[0]}`);
+    return this.publicar(tipo, datos.empId, data, `${datos.solicitudId}:${datos.fechas[0]}`);
   }
 
   /**

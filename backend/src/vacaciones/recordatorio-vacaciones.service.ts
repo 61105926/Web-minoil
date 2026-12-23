@@ -30,7 +30,9 @@ export function enLaPaz(iso: string, hhmm: string): number {
 
 /**
  * Recordatorio del día anterior: todos los días, a la hora de VACACIONES_RECORDATORIO_HORA
- * (09:00 de La Paz por defecto), le avisa al Hub cada vacación aprobada que empieza mañana.
+ * (09:00 de La Paz por defecto), le avisa al Hub cada vacación que empieza mañana. Si está
+ * aprobada, el recordatorio; si todavía no, que la persona coordine con su supervisor (la
+ * jefatura aún puede aprobarla el primer día, después ya no).
  *
  * Acá no se elige canal ni se redacta nada. El Hub lo manda por correo, y por WhatsApp
  * (al LID) solo a quien no tiene correo.
@@ -46,7 +48,10 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
   private diario: NodeJS.Timeout | null = null;
   private reintento: NodeJS.Timeout | null = null;
   private corriendo = false;
-  /** Las solicitudes ya publicadas para ese día, para no repetirlas en los reintentos. */
+  /**
+   * Las solicitudes ya publicadas para ese día, para no repetirlas en los reintentos. Una
+   * por solicitud: si la aprueban entre dos pasadas, ya tuvo su aviso del día.
+   */
   private publicadas = { dia: '', ids: new Set<number>() };
 
   constructor(
@@ -128,7 +133,7 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
   }
 
   /**
-   * Publica el recordatorio de cada vacación aprobada que empieza al día siguiente de
+   * Publica el aviso de cada vacación, aprobada o no, que empieza al día siguiente de
    * `ahora`. Devuelve cuántos hay que reintentar; si la base no respondió, al menos uno.
    */
   async publicarLasDeManana(ahora: number): Promise<number> {
@@ -155,8 +160,10 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
       } else if (r === 'reintentar') pendientes++;
       else rechazadas++;
     }
+    const sinAprobar = solicitudes.filter((s) => !s.aprobada).length;
     this.log.log(
-      `Vacaciones que empiezan el ${manana}: ${solicitudes.length}. ` +
+      `Vacaciones que empiezan el ${manana}: ${solicitudes.length} ` +
+        `(${solicitudes.length - sinAprobar} aprobadas, ${sinAprobar} sin aprobar). ` +
         `Publicadas ahora ${publicadas}, por reintentar ${pendientes}, rechazadas por el Hub ${rechazadas}.`,
     );
     return pendientes;
