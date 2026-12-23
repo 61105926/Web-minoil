@@ -311,6 +311,46 @@ export class VacacionesService {
   }
 
   /**
+   * Solicitudes aprobadas cuyo primer día es `fecha` (AAAA-MM-DD), con sus fechas y días.
+   * Es lo que lee el recordatorio del día anterior.
+   *
+   * Un rechazo parcial deja la original en RECHAZADO y crea otra aprobada con los días
+   * que quedan, así que acá solo aparecen días vigentes.
+   */
+  async solicitudesQueEmpiezan(fecha: string) {
+    const filas = await this.query(
+      `SELECT s."ID_SOLICITUD", s."EMP_ID", s."TOTAL_DIAS", d."FECHA"
+       FROM "MINOILDES"."VAC_SOLICITUD" s
+       JOIN "MINOILDES"."VAC_DETALLE_FECHAS" d ON d."ID_SOLICITUD" = s."ID_SOLICITUD"
+       WHERE UPPER(s."ESTADO") = 'APROBADO'
+         AND s."ID_SOLICITUD" IN (
+           SELECT "ID_SOLICITUD" FROM "MINOILDES"."VAC_DETALLE_FECHAS"
+           GROUP BY "ID_SOLICITUD"
+           HAVING MIN("FECHA") = TO_DATE(?, 'YYYY-MM-DD'))`,
+      [fecha], 'vacaciones que empiezan');
+
+    const porSolicitud = new Map<number, { empId: string; totalDias: number; fechas: Set<string> }>();
+    for (const fila of filas) {
+      const id = Number(fila.ID_SOLICITUD);
+      const iso = toIsoDate(fila.FECHA);
+      if (!Number.isInteger(id) || id <= 0 || !iso) continue;
+      if (!porSolicitud.has(id)) {
+        porSolicitud.set(id, { empId: String(fila.EMP_ID ?? '').trim(), totalDias: Number(fila.TOTAL_DIAS), fechas: new Set() });
+      }
+      porSolicitud.get(id)!.fechas.add(iso);
+    }
+
+    return [...porSolicitud].flatMap(([solicitudId, s]) => {
+      const fechas = [...s.fechas].sort();
+      // La base ya filtró; esto cubre una FECHA que llegara con hora o en otro formato.
+      if (!s.empId || fechas[0] !== fecha) return [];
+      // Como en contextoDeNotificacion: manda TOTAL_DIAS, porque hay medios días.
+      const dias = Number.isFinite(s.totalDias) && s.totalDias > 0 ? s.totalDias : fechas.length;
+      return [{ solicitudId, empId: s.empId, fechas, dias }];
+    });
+  }
+
+  /**
    * Impide rechazar una vacación aprobada cuyos días ya pasaron.
    *
    * El empleado ya se tomó esos días y la boleta de @PLVCH los respalda. Anularla

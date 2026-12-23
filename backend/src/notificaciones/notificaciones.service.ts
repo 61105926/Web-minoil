@@ -1,6 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DirectorioSapService } from './directorio-sap.service';
-import type { DatosDiasRechazados, DatosSolicitud, SobreEvento, TipoEvento } from './notificaciones.types';
+import type { DatosDiasRechazados, DatosRecordatorio, DatosSolicitud, SobreEvento, TipoEvento } from './notificaciones.types';
+
+/**
+ * Cómo terminó una publicación. Lo mira quien puede volver a intentar más tarde (el
+ * recordatorio diario). La aprobación y el rechazo no lo usan: el motivo ya queda en el log.
+ */
+export type ResultadoPublicacion = 'publicado' | 'reintentar' | 'rechazado' | 'sin_configurar';
 
 /**
  * Publica los hechos de vacaciones en el Notification Hub (proyecto `notifications`).
@@ -30,6 +36,11 @@ export class NotificacionesService {
 
   private get baseUrl(): string {
     return (process.env.NOTIFY_URL ?? '').trim().replace(/\/$/, '');
+  }
+
+  /** Si hay a dónde publicar. */
+  get configurado(): boolean {
+    return this.baseUrl !== '';
   }
 
   private get timeoutMs(): number {
@@ -76,6 +87,18 @@ export class NotificacionesService {
       `${datos.solicitudId}:${datos.rechazadas.join(',')}`);
   }
 
+  /** Mañana empieza esta vacación aprobada: el recordatorio del día anterior. */
+  async recordatorio(datos: {
+    empId: string | number;
+    solicitudId: number;
+    fechas: string[];
+    dias: number;
+  }): Promise<ResultadoPublicacion> {
+    const data: DatosRecordatorio = { solicitudId: datos.solicitudId, fechas: datos.fechas, dias: datos.dias };
+    // La solicitud y su primer día: si el job corre de nuevo (un reinicio, otra réplica), el Hub no lo duplica.
+    return this.publicar('rrhh.vacaciones.recordatorio', datos.empId, data, `${datos.solicitudId}:${datos.fechas[0]}`);
+  }
+
   /**
    * El esquema del Hub es estricto: `tipo` solo acepta esos tres valores. Cualquier
    * otra cosa que traiga SAP se omite, porque mandarla sería un 422 y perderíamos el
@@ -97,15 +120,15 @@ export class NotificacionesService {
   private async publicar(
     type: TipoEvento,
     empId: string | number,
-    data: DatosSolicitud | DatosDiasRechazados,
+    data: DatosSolicitud | DatosDiasRechazados | DatosRecordatorio,
     sufijoClave: string,
-  ): Promise<void> {
+  ): Promise<ResultadoPublicacion> {
     if (!this.baseUrl) {
       if (!this.yaAvisoSinConfigurar) {
         this.log.log('NOTIFY_URL sin configurar: los eventos de vacaciones no se publican.');
         this.yaAvisoSinConfigurar = true;
       }
-      return;
+      return 'sin_configurar';
     }
 
     try {
@@ -136,15 +159,18 @@ export class NotificacionesService {
         // responde un proxy con una página de HTML.
         const detalle = (await res.text().catch(() => '')).slice(0, 300);
         this.log.warn(`${type} solicitud ${data.solicitudId}: el Hub respondió ${res.status} ${detalle}`);
-        return;
+        // 408, 429 y 5xx son del momento. El resto (401, 409, 422…) no se arregla reintentando.
+        return res.status === 408 || res.status === 429 || res.status >= 500 ? 'reintentar' : 'rechazado';
       }
 
       this.log.log(`${type} solicitud ${data.solicitudId} publicada (emp ${empId}${ci ? `, ci ${ci}` : ', sin ci'})`);
+      return 'publicado';
     } catch (e) {
       const msg = (e as Error)?.name === 'TimeoutError'
         ? `el Hub no respondió en ${this.timeoutMs} ms`
         : (e as Error)?.message ?? String(e);
       this.log.warn(`${type} solicitud ${data.solicitudId} no se pudo publicar: ${msg}`);
+      return 'reintentar';
     }
   }
 }

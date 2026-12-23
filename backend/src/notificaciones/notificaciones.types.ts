@@ -6,13 +6,14 @@
  * o un `null` donde el esquema espera ausencia se rechazan con 422, así que acá se
  * omiten los opcionales en vez de mandarlos vacíos.
  *
- * Los tres tipos están declarados en packages/contracts/src/events/minoil.ts.
+ * Los tipos están declarados en packages/contracts/src/events/minoil.ts.
  */
 
 export type TipoEvento =
   | 'rrhh.vacaciones.aprobada'
   | 'rrhh.vacaciones.rechazada'
-  | 'rrhh.vacaciones.dias_rechazados';
+  | 'rrhh.vacaciones.dias_rechazados'
+  | 'rrhh.vacaciones.recordatorio';
 
 /**
  * A quién se refiere el evento.
@@ -47,9 +48,18 @@ export interface DatosDiasRechazados {
   comentario?: string;
 }
 
+/** Datos de rrhh.vacaciones.recordatorio: mañana empieza esta vacación aprobada. */
+export interface DatosRecordatorio {
+  solicitudId: number;
+  /** ISO AAAA-MM-DD, ordenadas; la primera es mañana. */
+  fechas: string[];
+  /** Admite medios días (0,5). */
+  dias: number;
+}
+
 export interface SobreEvento {
   type: TipoEvento;
   version: number;
   subject: Subject;
-  data: DatosSolicitud | DatosDiasRechazados;
+  data: DatosSolicitud | DatosDiasRechazados | DatosRecordatorio;
 }
