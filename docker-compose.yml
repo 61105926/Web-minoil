@@ -20,6 +20,13 @@ services:
       - SQLSERVER_PORT=${SQLSERVER_PORT:-1433}
       - SQLSERVER_USER=${SQLSERVER_USER:-consulta}
       - SQLSERVER_PASS=${SQLSERVER_PASS:-}
+      # Hub de notificaciones (ver backend/.env.example). Sin NOTIFY_URL no se le envía nada;
+      # las horas vacías quedan en 09:00 (recordatorio) y 06:00 (carga del personal).
+      - NOTIFY_URL=${NOTIFY_URL:-}
+      - NOTIFY_API_KEY=${NOTIFY_API_KEY:-}
+      - NOTIFY_TIMEOUT_MS=${NOTIFY_TIMEOUT_MS:-}
+      - VACACIONES_RECORDATORIO_HORA=${VACACIONES_RECORDATORIO_HORA:-}
+      - DIRECTORIO_HUB_HORA=${DIRECTORIO_HUB_HORA:-}
     restart: unless-stopped
     volumes:
       - app-logs:/app/logs
