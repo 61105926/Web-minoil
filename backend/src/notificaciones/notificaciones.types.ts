@@ -61,6 +61,30 @@ export interface DatosRecordatorio {
   dias: number;
 }
 
+/** Una persona para POST /v1/directory/sync. Un contacto vacío se omite: el Hub conserva el que tenía. */
+export interface PersonaDirectorio {
+  ci: string;
+  name: string;
+  /** emp_id: el Hub lo guarda como alias de RRHH. */
+  id: string;
+  whatsapp?: string;
+  email?: string;
+}
+
+/** Lo que responde el Hub a cada envío de la carga del directorio. */
+export interface ResumenDirectorio {
+  received: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  /** No se cargaron: cédula o nombre inválidos. */
+  failed: number;
+  /** Celulares o correos inválidos que el Hub dejó de lado; la persona sí se cargó. */
+  ignored: number;
+  /** Los primeros 50, sin teléfonos ni correos. */
+  problems: { ci: string; code: string; message: string }[];
+}
+
 export interface SobreEvento {
   type: TipoEvento;
   version: number;

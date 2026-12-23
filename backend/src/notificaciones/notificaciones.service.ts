@@ -1,12 +1,25 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DirectorioSapService } from './directorio-sap.service';
-import type { DatosDiasRechazados, DatosRecordatorio, DatosSolicitud, SobreEvento, TipoEvento } from './notificaciones.types';
+import type {
+  DatosDiasRechazados, DatosRecordatorio, DatosSolicitud, PersonaDirectorio, ResumenDirectorio, SobreEvento, TipoEvento,
+} from './notificaciones.types';
 
 /**
  * Cómo terminó una publicación. Lo mira quien puede volver a intentar más tarde (el
  * recordatorio diario). La aprobación y el rechazo no lo usan: el motivo ya queda en el log.
  */
 export type ResultadoPublicacion = 'publicado' | 'reintentar' | 'rechazado' | 'sin_configurar';
+
+/**
+ * Cómo terminó un envío de la carga del directorio. `sin_permiso`: el Hub todavía no le
+ * dio permiso de directorio a esta aplicación (allow-directory rrhh).
+ */
+export type ResultadoDirectorio =
+  | { estado: 'cargado'; resumen: ResumenDirectorio }
+  | { estado: 'reintentar' | 'rechazado' | 'sin_permiso' | 'sin_configurar'; detalle: string };
+
+/** Un lote de 200 tarda más que un aviso, y nadie lo espera mirando la pantalla. */
+const TIMEOUT_DIRECTORIO_MS = 60_000;
 
 /**
  * Publica los hechos de vacaciones en el Notification Hub (proyecto `notifications`).
@@ -19,6 +32,7 @@ export type ResultadoPublicacion = 'publicado' | 'reintentar' | 'rechazado' | 's
  * Qué NO hace, a propósito: no resuelve correos, no elige canal y no redacta nada.
  * El Hub tiene el directorio de personas con sus contactos, las preferencias, las
  * horas de silencio y las plantillas. Acá solo se dice qué pasó y a quién.
+ * La excepción es `cargarDirectorio`, que le pasa el personal de SAP con sus contactos.
  *
  * Reglas de la casa:
  *   - Nunca lanza. Un aviso que no sale no puede tumbar una aprobación.
@@ -102,6 +116,34 @@ export class NotificacionesService {
     const tipo = datos.aprobada ? 'rrhh.vacaciones.recordatorio' : 'rrhh.vacaciones.sin_aprobar';
     // La solicitud y su primer día: si el job corre de nuevo (un reinicio, otra réplica), el Hub no lo duplica.
     return this.publicar(tipo, datos.empId, data, `${datos.solicitudId}:${datos.fechas[0]}`);
+  }
+
+  /**
+   * Carga un lote de personas (hasta 200) en el directorio del Hub. Nunca lanza. El Hub
+   * solo escribe lo que cambió, así que reenviar un lote no daña.
+   */
+  async cargarDirectorio(personas: PersonaDirectorio[]): Promise<ResultadoDirectorio> {
+    if (!this.baseUrl) return { estado: 'sin_configurar', detalle: 'NOTIFY_URL sin configurar' };
+    try {
+      const apiKey = (process.env.NOTIFY_API_KEY ?? '').trim();
+      const res = await fetch(`${this.baseUrl}/v1/directory/sync`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+        body: JSON.stringify({ people: personas }),
+        signal: AbortSignal.timeout(TIMEOUT_DIRECTORIO_MS),
+      });
+      if (res.ok) return { estado: 'cargado', resumen: (await res.json()) as ResumenDirectorio };
+      // { error: { code, message } }; se recorta por si responde un proxy con HTML.
+      const texto = (await res.text().catch(() => '')).slice(0, 300);
+      const detalle = `el Hub respondió ${res.status} ${texto}`.trim();
+      if (res.status === 403 && texto.includes('directory_forbidden')) return { estado: 'sin_permiso', detalle };
+      return { estado: res.status === 408 || res.status === 429 || res.status >= 500 ? 'reintentar' : 'rechazado', detalle };
+    } catch (e) {
+      const detalle = (e as Error)?.name === 'TimeoutError'
+        ? `el Hub no respondió en ${TIMEOUT_DIRECTORIO_MS / 1000} s`
+        : (e as Error)?.message ?? String(e);
+      return { estado: 'reintentar', detalle };
+    }
   }
 
   /**

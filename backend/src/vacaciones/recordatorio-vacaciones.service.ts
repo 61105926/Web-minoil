@@ -11,6 +11,8 @@ const HORA_POR_DEFECTO = '09:00';
  */
 const CORTE = '20:00';
 const REINTENTO_MS = 15 * 60_000;
+/** Al arrancar tarde se espera a que antes corra la carga del personal en el Hub (al minuto). */
+const AL_ARRANCAR_MS = 3 * 60_000;
 
 /** AAAA-MM-DD en La Paz en ese instante. */
 export const fechaLaPaz = (ms: number) => new Date(ms + LA_PAZ_MS).toISOString().slice(0, 10);
@@ -38,8 +40,9 @@ export function enLaPaz(iso: string, hhmm: string): number {
  * (al LID) solo a quien no tiene correo.
  *
  * Puede correr de más sin duplicar: la clave de idempotencia es la solicitud con su
- * primer día. Por eso, si el backend arranca después de la hora, corre en ese momento, y
- * si el Hub o la base no responden, reintenta cada 15 minutos hasta las 20:00.
+ * primer día. Por eso, si el backend arranca después de la hora, corre a los 3 minutos
+ * (después de la carga del personal en el Hub), y si el Hub o la base no responden,
+ * reintenta cada 15 minutos hasta las 20:00.
  */
 @Injectable()
 export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDestroy {
@@ -72,10 +75,18 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
     this.programar();
     this.log.log(`Recordatorio de vacaciones: todos los días a las ${this.hora} (La Paz), de las que empiezan al día siguiente.`);
 
-    // Arrancó después de la hora de hoy (un despliegue, una caída): lo de hoy se corre ya.
+    // Arrancó después de la hora de hoy (un despliegue, una caída): lo de hoy se corre igual,
+    // pero a los 3 minutos. Antes corre la carga del personal (al minuto de arrancar): sin
+    // ella, en un Hub recién estrenado nadie estaría en el directorio y los avisos de hoy
+    // quedarían sin resolver. Si para entonces ya pasó el corte, queda para mañana.
     const ahora = Date.now();
     const hoy = fechaLaPaz(ahora);
-    if (ahora >= enLaPaz(hoy, this.hora) && ahora < enLaPaz(hoy, CORTE)) void this.correr();
+    if (ahora >= enLaPaz(hoy, this.hora) && ahora < enLaPaz(hoy, CORTE)) {
+      this.reintento = setTimeout(() => {
+        if (Date.now() < enLaPaz(hoy, CORTE)) void this.correr();
+      }, AL_ARRANCAR_MS);
+      this.reintento.unref();
+    }
   }
 
   onModuleDestroy(): void {
