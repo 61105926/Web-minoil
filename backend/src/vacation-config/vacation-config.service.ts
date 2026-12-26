@@ -98,24 +98,19 @@ export class VacationConfigService {
   }
 
   /**
-   * Da vuelta un interruptor.
+   * Da vuelta un interruptor, y solo ese.
    *
-   * Prender "programadas" apaga "a cuenta" y al revés: son dos maneras incompatibles de
-   * descontar el saldo y tener las dos a la vez deja a la gente pidiendo por un camino y
-   * descontando por el otro. Apagar uno no prende el otro a propósito, porque dejar los
-   * dos apagados es una situación válida (nadie pide vacaciones por el sistema).
+   * El bot tenía acá una exclusividad: prender "programadas" apagaba "a cuenta" y al
+   * revés. Se sacó porque no se sostiene. Una solicitud lleva un tipo y uno solo, y el
+   * formulario las ofrece como dos opciones de un mismo selector: tener las dos
+   * habilitadas no mezcla nada. Lo que sí hacía la exclusividad era volver imposible el
+   * caso normal —quien ya programó su año y además necesita pedir días a cuenta—, porque
+   * desde el panel no había manera de dejar las dos prendidas.
    */
   async alternar(campo: Campo, actualizadoPor?: string): Promise<ConfigVacaciones> {
     const actual = await this.leer();
-    const nuevoValor = !actual[campo];
-    const parche: Partial<Omit<ConfigVacaciones, 'lastUpdated'>> = { [campo]: nuevoValor };
+    const parche: Partial<Omit<ConfigVacaciones, 'lastUpdated'>> = { [campo]: !actual[campo] };
     if (actualizadoPor) parche.updatedBy = actualizadoPor;
-
-    if (nuevoValor) {
-      if (campo === 'aCuentaEnabled') parche.programmedVacationsEnabled = false;
-      if (campo === 'programmedVacationsEnabled') parche.aCuentaEnabled = false;
-    }
-
     return this.guardar(parche);
   }
 }
