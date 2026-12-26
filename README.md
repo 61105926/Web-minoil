@@ -337,13 +337,14 @@ Alias usados por el frontend `massive-message-whatsapp` (mismo handler que la ru
 `/api/manager` = `/api/vacacion-data-manager`, `/api/empleado/solicitudes` = `/api/vacacion-data-empleado`
 y `POST /api/solicitud/pdf` = `GET /api/vacacion` (datos en el cuerpo JSON).
 
-`U_COMMENT` de `@PLVCH` guarda las fechas en formato corto: días del mismo mes juntos,
-los seguidos como rango y el turno solo si no es completo, con el texto libre al final
-(`10 al 14, 16 (tarde)/11/2026; 01 al 03/12/2026 | Viaje`). La app sigue mandando el
-formato largo (`Viaje, 10-11-2026: COMPLETO, ...`), que el backend convierte antes de
-insertar; con ~22 caracteres por día, una vacación de más de ~11 días no entraba en la
-columna (HANA 274). Las boletas viejas se siguen leyendo en el formato largo, y
-`/api/vacaciones/sap` devuelve `comment` siempre en el largo, más `fechas` (DD-MM-AAAA).
+`U_COMMENT` de `@PLVCH` guarda las fechas como las manda la app
+(`Viaje, 10-11-2026: COMPLETO, ...`), unos 22 caracteres por día. Solo si eso no entra en
+la columna (con más de ~11 días; HANA respondía 274) el backend lo pasa a un formato corto:
+días del mismo mes juntos, los seguidos como rango y el turno solo si no es completo, con
+el texto libre al final (`10 al 14, 16 (tarde)/11/2026; 01 al 03/12/2026 | Viaje`). El
+largo máximo se lee de `SYS.TABLE_COLUMNS` (254 si no se puede). Las búsquedas por fecha
+leen los dos formatos, y `/api/vacaciones/sap` devuelve `comment` siempre en el largo,
+más `fechas` (DD-MM-AAAA).
 Si aun así un campo no entra, `add-vacation` responde 422 con el campo y el máximo de SAP.
 
 Aún sin migrar (falta el código de Laravel): `/api/mensaje-masivo`, `/api/login`,

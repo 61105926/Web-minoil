@@ -19,6 +19,11 @@ const ESTADOS = ['APROBADO', 'RECHAZADO'];
 const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
 /** Columnas de texto: las únicas en las que HANA rechaza un valor largo con el código 274. */
 const TIPOS_TEXTO = new Set(['NVARCHAR', 'VARCHAR', 'NCHAR', 'CHAR', 'ALPHANUM', 'SHORTTEXT']);
+/**
+ * Largo de U_COMMENT si no se puede leer de SYS.TABLE_COLUMNS: 254 es lo máximo que
+ * admite un campo de texto de SAP Business One.
+ */
+const MAX_COMMENT_SAP = 254;
 /** Tope del OR de fechas contra U_COMMENT: dos meses de vacación es más que de sobra. */
 const MAX_FECHAS_SAP = 62;
 /** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
@@ -127,8 +132,9 @@ const COMMENT_CORTO = new RegExp(String.raw`^(${GRUPO_CORTO}(?:; ${GRUPO_CORTO})
  *
  * - largo, el que arma la app al aprobar: `texto libre, 10-11-2026: COMPLETO, 11-11-2026: TARDE`.
  *   Son ~22 caracteres por día, y la columna se llena con unos 11 días.
- * - corto, el que se guarda ahora: `10 al 14, 17 (tarde)/11/2026; 01 al 03/12/2026 | texto libre`.
- *   Días del mismo mes juntos, los seguidos como rango y el turno solo si no es completo.
+ * - corto, el que se guarda solo cuando el largo no entra en la columna:
+ *   `10 al 14, 17 (tarde)/11/2026; 01 al 03/12/2026 | texto libre`. Días del mismo mes
+ *   juntos, los seguidos como rango y el turno solo si no es completo.
  *
  * null si trae fechas en una forma que no se reconoce: quien llame deja el texto como está.
  */
@@ -761,11 +767,13 @@ export class VacacionesService {
     }
     data.EMPID = integer(data.EMPID, 'EMPID');
 
-    // La app manda COMMENT en el formato largo; se guarda en el corto para que una
-    // vacación larga entre en la columna (ver leerComment). Si trae algo que no se
-    // sabe leer, va tal cual.
+    // La app manda COMMENT en el formato largo y así se guarda mientras entre en la
+    // columna. Solo si no entra se pasa al corto (ver leerComment). Si trae algo que
+    // no se sabe leer, va tal cual.
     const leido = leerComment(data.COMMENT);
-    if (leido) data.COMMENT = escribirComment(leido.dias, leido.texto);
+    if (leido && String(data.COMMENT ?? '').length > await this.maxComment()) {
+      data.COMMENT = escribirComment(leido.dias, leido.texto);
+    }
 
     // Evitar duplicados con las fechas que trae COMMENT, en DD-MM-AAAA.
     const fechas: string[] = [...new Set(leido
@@ -988,20 +996,28 @@ export class VacacionesService {
     return leido ? leido.dias.map((d) => d.ddmm) : (String(comment ?? '').match(FECHA_DDMM) ?? []);
   }
 
+  /** Largo máximo de U_COMMENT en SAP. */
+  private async maxComment() {
+    return (await this.largosMaximosPlvch()).get('U_COMMENT') ?? MAX_COMMENT_SAP;
+  }
+
   /**
    * Reconstruye U_COMMENT quitando las fechas indicadas y conservando turnos y texto libre.
-   * Sale en el formato corto aunque la boleta vieja estuviera en el largo.
+   * Mantiene el formato de la boleta: la corta sigue corta y la larga sigue larga, salvo
+   * que no entre en `max`.
    */
-  private commentSin(comment: unknown, quitarDdmm: Set<string>): string {
+  private commentSin(comment: unknown, quitarDdmm: Set<string>, max: number): string {
     const leido = leerComment(comment);
-    if (leido) return escribirComment(leido.dias.filter((d) => !quitarDdmm.has(d.ddmm)), leido.texto);
-    return String(comment ?? '')
+    const quedan = () => escribirComment(leido!.dias.filter((d) => !quitarDdmm.has(d.ddmm)), leido!.texto);
+    if (leido?.corto) return quedan();
+    const largo = String(comment ?? '')
       .split(', ')
       .filter((parte) => {
         const fecha = parte.match(/^(\d{2}-\d{2}-\d{4})/);
         return !fecha || !quitarDdmm.has(fecha[1]);
       })
       .join(', ');
+    return leido && largo.length > max ? quedan() : largo;
   }
 
   /**
@@ -1172,7 +1188,7 @@ export class VacacionesService {
     const columns: [string, unknown][] = [
       ['Code', code], ['Name', code], ['U_DOCVAC', Number(code)], ['U_FECHA', hoy], ['U_HORA', 0],
       ['U_EMPID', boleta.U_EMPID],
-      ['U_COMMENT', this.commentSin(boleta.U_COMMENT, rechazadasDdmm)],
+      ['U_COMMENT', this.commentSin(boleta.U_COMMENT, rechazadasDdmm, await this.maxComment())],
       ['U_AUTOR', '0'],
       ['U_FROMDATE', p(0)?.desde ?? null], ['U_TODATE', p(0)?.hasta ?? null],
       ['U_NUMDIAS', quedanIso.length],

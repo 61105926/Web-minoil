@@ -146,20 +146,41 @@ test('COMMENT: el formato corto agrupa por mes, junta días seguidos y se vuelve
   ], ''), '31/12/2026; 01 al 02/01/2027');
 });
 
-test('SAP: se guarda COMMENT corto y la consulta devuelve el largo que lee la app', async () => {
-  let insert;
+test('SAP: COMMENT se guarda como viene si entra, y en el corto solo si no entra', async () => {
+  const inserts = [];
   const service = new VacacionesService({ query: async (sql, params) => {
     if (sql.includes('MAX("Code")')) return [{ LAST_CODE: '00000041' }];
-    if (sql.startsWith('INSERT')) insert = params;
+    if (sql.startsWith('INSERT')) inserts.push(params);
     if (sql.includes('TOP 200')) return [{ Code: '00000042', U_DOCVAC: 42, U_COMMENT: '10 al 11, 13 (tarde)/11/2026 | Viaje', U_ESTADO: 'A' }];
-    return [];
+    return []; // SYS no responde: se toma el máximo de SAP, 254
   } });
-  await service.addVacation({ EMPID: 5, COMMENT: 'Viaje, 10-11-2026: COMPLETO, 11-11-2026: COMPLETO, 13-11-2026: TARDE' });
-  assert.equal(insert[6], '10 al 11, 13 (tarde)/11/2026 | Viaje');
+  const corto = 'Viaje, 10-11-2026: COMPLETO, 11-11-2026: COMPLETO, 13-11-2026: TARDE';
+  await service.addVacation({ EMPID: 5, COMMENT: corto });
+  assert.equal(inserts[0][6], corto);
+
+  const dias = Array.from({ length: 20 }, (_, i) => `${String(i + 1).padStart(2, '0')}-11-2026: COMPLETO`);
+  const largo = ['Viaje', ...dias].join(', ');
+  assert.ok(largo.length > 254);
+  await service.addVacation({ EMPID: 5, COMMENT: largo });
+  assert.equal(inserts[1][6], '01 al 20/11/2026 | Viaje');
 
   const { data: [fila] } = await service.getVacacionesSap(5);
   assert.equal(fila.comment, 'Viaje, 10-11-2026: COMPLETO, 11-11-2026: COMPLETO, 13-11-2026: TARDE');
   assert.deepEqual(fila.fechas, ['10-11-2026', '11-11-2026', '13-11-2026']);
+});
+
+test('SAP: el límite para acortar es el largo real de U_COMMENT en SAP', async () => {
+  const inserts = [];
+  const service = new VacacionesService({ query: async (sql, params) => {
+    if (sql.includes('SYS')) return [{ COLUMN_NAME: 'U_COMMENT', DATA_TYPE_NAME: 'NVARCHAR', LENGTH: 50 }];
+    if (sql.includes('MAX("Code")')) return [{ LAST_CODE: '00000041' }];
+    if (sql.startsWith('INSERT')) inserts.push(params);
+    return [];
+  } });
+  await service.addVacation({ EMPID: 5, COMMENT: '10-11-2026: COMPLETO, 11-11-2026: COMPLETO' }); // 42
+  await service.addVacation({ EMPID: 5, COMMENT: '10-11-2026: COMPLETO, 11-11-2026: COMPLETO, 12-11-2026: COMPLETO' }); // 64
+  assert.equal(inserts[0][6], '10-11-2026: COMPLETO, 11-11-2026: COMPLETO');
+  assert.equal(inserts[1][6], '10 al 12/11/2026');
 });
 
 test('SAP: siguiente Code con ceros a la izquierda e INSERT parametrizado', async () => {
@@ -262,7 +283,7 @@ test('SAP: rechazar una fecha ubica la boleta corta por mes y la reemite sin ese
   assert.equal(inserts[0][6], '10, 12/03/2099');
 });
 
-test('rechazo parcial: una boleta vieja en formato largo se reemite en el corto', async () => {
+test('rechazo parcial: una boleta en formato largo se reemite en el largo', async () => {
   const { db, inserts, anuladas } = hanaDeBoletas([{
     Code: '00000050', U_EMPID: 5, U_ESTADO: 'A', U_FROMDATE: '2099-03-10', U_TODATE: '2099-03-13',
     U_COMMENT: 'Viaje, 10-03-2099: COMPLETO, 11-03-2099: COMPLETO, 12-03-2099: TARDE, 13-03-2099: COMPLETO',
@@ -276,7 +297,7 @@ test('rechazo parcial: una boleta vieja en formato largo se reemite en el corto'
   const result = await service.rechazoParcial({ id_solicitud: 7, fechas_rechazadas: ['2099-03-11'] });
   assert.equal(result.sap.estado, 'reemitida');
   assert.deepEqual(anuladas, ['00000050']);
-  assert.equal(inserts[0][6], '10, 12 (tarde), 13/03/2099 | Viaje');
+  assert.equal(inserts[0][6], 'Viaje, 10-03-2099: COMPLETO, 12-03-2099: TARDE, 13-03-2099: COMPLETO');
 });
 
 test('PDF de solicitud: valida y genera un PDF', () => {
