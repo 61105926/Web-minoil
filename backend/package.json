@@ -6,7 +6,8 @@
     "build": "tsc",
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
-    "start:prod": "node dist/main.js"
+    "start:prod": "node dist/main.js",
+    "vencer:ahora": "node dist/vacaciones/vencer-ahora.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.8",

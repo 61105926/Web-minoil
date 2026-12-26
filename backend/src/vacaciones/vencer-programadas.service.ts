@@ -32,6 +32,16 @@ const REINTENTO_MS = 30 * 60_000;
  * que pase solo en el próximo despliegue. Con VACACIONES_VENCER_SIMULAR=true recorre y
  * registra lo que haría, sin tocar la base.
  */
+/** El saldo de una pasada. `leida` en false es que ni se pudo consultar la lista. */
+export type ResultadoPasada = {
+  leida: boolean;
+  revisadas: number;
+  rechazadas: number;
+  omitidas: number;
+  fallidas: number;
+  simulado: number;
+};
+
 @Injectable()
 export class VencerProgramadasService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('VencerProgramadas');
@@ -39,6 +49,17 @@ export class VencerProgramadasService implements OnModuleInit, OnModuleDestroy {
   private diario: NodeJS.Timeout | null = null;
   private reintento: NodeJS.Timeout | null = null;
   private corriendo = false;
+  private ultima: ResultadoPasada | null = null;
+
+  /**
+   * Cómo le fue a la última pasada. El job no lo mira: le alcanza con el booleano que
+   * devuelve vencerLasPasadas(). Lo mira el comando de mano (vencer-ahora.ts), que tiene
+   * que poder salir con código de error cuando no pudo ni leer, porque "no había nada
+   * que vencer" y "no se pudo preguntar" se ven igual desde afuera y no son lo mismo.
+   */
+  get ultimaPasada(): ResultadoPasada | null {
+    return this.ultima;
+  }
 
   constructor(@Inject(VacacionesService) private readonly vacaciones: VacacionesService) {}
 
@@ -124,11 +145,13 @@ export class VencerProgramadasService implements OnModuleInit, OnModuleDestroy {
       candidatas = await this.vacaciones.programadasVencidasSinAprobar(tope);
     } catch (e) {
       this.log.warn(`No se pudieron leer las programadas vencidas: ${(e as Error)?.message ?? e}`);
+      this.ultima = { leida: false, revisadas: 0, rechazadas: 0, omitidas: 0, fallidas: 0, simulado: 0 };
       return false;
     }
 
     if (!candidatas.length) {
       this.log.log('No hay programadas vencidas sin aprobar.');
+      this.ultima = { leida: true, revisadas: 0, rechazadas: 0, omitidas: 0, fallidas: 0, simulado: 0 };
       return false;
     }
 
@@ -140,6 +163,7 @@ export class VencerProgramadasService implements OnModuleInit, OnModuleDestroy {
         `SIMULACRO: se rechazarían ${candidatas.length} programada(s) vencida(s), de ${candidatas[0].ultima} ` +
           `a ${candidatas[candidatas.length - 1].ultima}. Primeras: ${muestra}`,
       );
+      this.ultima = { leida: true, revisadas: candidatas.length, rechazadas: 0, omitidas: 0, fallidas: 0, simulado: candidatas.length };
       return false;
     }
 
@@ -160,6 +184,7 @@ export class VencerProgramadasService implements OnModuleInit, OnModuleDestroy {
       `Programadas vencidas: ${rechazadas} rechazada(s), ${omitidas} omitida(s) por haber cambiado, ` +
         `${fallidas} con error, sobre ${candidatas.length} revisada(s).`,
     );
+    this.ultima = { leida: true, revisadas: candidatas.length, rechazadas, omitidas, fallidas, simulado: 0 };
     // Solo si de verdad avanzó: si todas fallaron, volver en media hora repite el error.
     return candidatas.length === tope && rechazadas > 0;
   }
