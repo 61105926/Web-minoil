@@ -14,7 +14,15 @@ type Body = Record<string, any>;
  * quedaron en ese estado se siguen leyendo y se tratan como pendientes, así que no
  * desaparecen de la bandeja ni hay que migrarlas.
  */
-const ESTADOS = ['APROBADO', 'RECHAZADO'];
+/**
+ * ELIMINADO es la cancelación del empleado: saca la solicitud de su lista sin borrar la
+ * fila, así queda el rastro de que existió y se puede volver atrás.
+ *
+ * Nunca toca "@PLVCH". La boleta de SAP recién se crea al aprobar, y cancelar solo se
+ * ofrece sobre solicitudes sin aprobar, así que no hay fila en SAP que borrar. Si alguna
+ * vez se habilita cancelar una aprobada, hay que anular la boleta aparte: esto no lo hace.
+ */
+const ESTADOS = ['APROBADO', 'RECHAZADO', 'ELIMINADO'];
 /** @PLVCH guarda el estado en una letra. */
 const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
 /** Columnas de texto: las únicas en las que HANA rechaza un valor largo con el código 274. */
@@ -297,7 +305,10 @@ export class VacacionesService {
     if (comentario.length > 200) throw new BadRequestException('El comentario admite máximo 200 caracteres.');
 
     if (ESTADOS_QUE_APRUEBAN.includes(estado)) await this.verificarNoVencida(idSolicitud);
-    if (estado === 'RECHAZADO') await this.verificarRechazable(idSolicitud);
+    // ELIMINADO va con la misma guarda que RECHAZADO: la ruta es pública, y sacar de la
+    // lista una aprobada cuyos días ya se gozaron dejaría el R-300 diciendo que nunca se
+    // tomaron. Desde el botón no puede pasar (solo aparece sobre las no aprobadas).
+    if (estado === 'RECHAZADO' || estado === 'ELIMINADO') await this.verificarRechazable(idSolicitud);
 
     await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)', [idSolicitud, estado, comentario],
       'VAC_ACTUALIZAR_ESTADO');
