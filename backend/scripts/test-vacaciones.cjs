@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 require('reflect-metadata');
-const { VacacionesService, toIsoDate } = require('../dist/vacaciones/vacaciones.service');
+const { VacacionesService, toIsoDate, leerComment, escribirComment } = require('../dist/vacaciones/vacaciones.service');
 const { parseSolicitud, renderVacacionPdf } = require('../dist/vacaciones/vacacion-pdf');
 
 const status = code => error => error.getStatus() === code;
@@ -93,12 +93,73 @@ test('registrar solicitud: medio día por turno, transacción y 422 con errores'
 test('SAP: detecta fechas duplicadas con parámetros enlazados (409)', async () => {
   const service = new VacacionesService({ query: async (sql, params) => {
     assert.match(sql, /LIKE '%' \|\| \? \|\| '%'/);
-    assert.deepEqual(params, [5, '2026-11-11', '2026-11-10', '10-11-2026', '11-11-2026']);
-    return [{ U_COMMENT: 'Fechas: 11-11-2026' }];
+    // La fecha entera para las boletas viejas y su mes para las del formato corto.
+    assert.deepEqual(params, [5, '10-11-2026', '11-11-2026', '/11/2026']);
+    // La segunda cae en el mismo mes pero no tiene ninguna de las dos fechas.
+    return [{ U_COMMENT: 'Fechas, 11-11-2026: COMPLETO' }, { U_COMMENT: '20 al 22/11/2026' }];
   } });
   await assert.rejects(service.addVacation({ EMPID: 5, FROMDATE: '2026-11-10', TODATE: '2026-11-11',
-    COMMENT: '10-11-2026, 11-11-2026' }), e => e.getStatus() === 409
+    COMMENT: '10-11-2026: COMPLETO, 11-11-2026: TARDE' }), e => e.getStatus() === 409
       && e.getResponse().fechas_duplicadas.join() === '11-11-2026');
+});
+
+test('SAP: un duplicado en una boleta del formato corto también se detecta', async () => {
+  const service = new VacacionesService({ query: async (sql) => {
+    if (sql.includes('U_COMMENT')) return [{ U_COMMENT: '09 al 12/11/2026 | Viaje' }];
+    throw new Error('No debe insertar');
+  } });
+  await assert.rejects(service.addVacation({ EMPID: 5, COMMENT: '12-11-2026: COMPLETO, 13-11-2026: COMPLETO' }),
+    e => e.getStatus() === 409 && e.getResponse().fechas_duplicadas.join() === '12-11-2026');
+});
+
+test('COMMENT: el formato corto agrupa por mes, junta días seguidos y se vuelve a leer igual', () => {
+  const dias = [
+    ...['10', '11', '12', '13', '14', '16', '17', '18', '19', '20', '21', '23', '24', '25', '26', '27', '28', '30']
+      .map((d) => ({ ddmm: `${d}-11-2026`, turno: 'COMPLETO' })),
+    { ddmm: '01-12-2026', turno: 'COMPLETO' },
+    { ddmm: '02-12-2026', turno: 'TARDE' },
+    { ddmm: '03-12-2026', turno: 'MAÑANA' },
+    { ddmm: '04-12-2026', turno: 'MAÑANA' },
+  ];
+  const largo = ['Viaje, con familia', ...dias.map((d) => `${d.ddmm}: ${d.turno}`)].join(', ');
+  const leido = leerComment(largo);
+  assert.equal(leido.corto, false);
+  assert.equal(leido.texto, 'Viaje, con familia');
+  assert.deepEqual(leido.dias, dias);
+
+  const corto = escribirComment(leido.dias, leido.texto);
+  assert.equal(corto, '10 al 14, 16 al 21, 23 al 28, 30/11/2026; 01, 02 (tarde), 03 al 04 (mañana)/12/2026 | Viaje, con familia');
+  assert.ok(largo.length > 254 && corto.length < 120, `${largo.length} -> ${corto.length}`);
+
+  const releido = leerComment(corto);
+  assert.equal(releido.corto, true);
+  assert.equal(releido.texto, 'Viaje, con familia');
+  assert.deepEqual(releido.dias, dias);
+
+  // Lo que no se sabe leer se deja como está.
+  assert.equal(leerComment('del 10-11-2026 al 14-11-2026'), null);
+  assert.deepEqual(leerComment("O'Brien"), { dias: [], texto: "O'Brien", corto: false });
+  assert.equal(escribirComment([], "O'Brien"), "O'Brien");
+  // Cambio de año y orden de entrada cualquiera.
+  assert.equal(escribirComment([
+    { ddmm: '02-01-2027', turno: 'COMPLETO' }, { ddmm: '31-12-2026', turno: 'COMPLETO' }, { ddmm: '01-01-2027', turno: 'COMPLETO' },
+  ], ''), '31/12/2026; 01 al 02/01/2027');
+});
+
+test('SAP: se guarda COMMENT corto y la consulta devuelve el largo que lee la app', async () => {
+  let insert;
+  const service = new VacacionesService({ query: async (sql, params) => {
+    if (sql.includes('MAX("Code")')) return [{ LAST_CODE: '00000041' }];
+    if (sql.startsWith('INSERT')) insert = params;
+    if (sql.includes('TOP 200')) return [{ Code: '00000042', U_DOCVAC: 42, U_COMMENT: '10 al 11, 13 (tarde)/11/2026 | Viaje', U_ESTADO: 'A' }];
+    return [];
+  } });
+  await service.addVacation({ EMPID: 5, COMMENT: 'Viaje, 10-11-2026: COMPLETO, 11-11-2026: COMPLETO, 13-11-2026: TARDE' });
+  assert.equal(insert[6], '10 al 11, 13 (tarde)/11/2026 | Viaje');
+
+  const { data: [fila] } = await service.getVacacionesSap(5);
+  assert.equal(fila.comment, 'Viaje, 10-11-2026: COMPLETO, 11-11-2026: COMPLETO, 13-11-2026: TARDE');
+  assert.deepEqual(fila.fechas, ['10-11-2026', '11-11-2026', '13-11-2026']);
 });
 
 test('SAP: siguiente Code con ceros a la izquierda e INSERT parametrizado', async () => {
@@ -112,6 +173,110 @@ test('SAP: siguiente Code con ceros a la izquierda e INSERT parametrizado', asyn
   assert.deepEqual(result, { success: true, message: 'Vacación registrada correctamente', code: '00000042' });
   assert.ok(!insert.sql.includes("O'Brien"));
   assert.deepEqual(insert.params.slice(0, 8), ['00000042', '00000042', 42, '2026-11-04', 0, 5, "O'Brien", '0']);
+});
+
+test('SAP: un texto más largo que su columna se rechaza con 422 y el campo, sin enviar el INSERT', async () => {
+  const sqls = [];
+  const logs = [];
+  const warn = console.warn;
+  console.warn = (msg) => logs.push(msg);
+  const service = new VacacionesService({ query: async (sql) => {
+    sqls.push(sql);
+    if (sql.includes('SYS')) return [
+      { COLUMN_NAME: 'U_COMMENT', DATA_TYPE_NAME: 'NVARCHAR', LENGTH: 20 },
+      { COLUMN_NAME: 'U_NAMEEMP', DATA_TYPE_NAME: 'NVARCHAR', LENGTH: 100 },
+      { COLUMN_NAME: 'U_EMPID', DATA_TYPE_NAME: 'INTEGER', LENGTH: 10 },
+    ];
+    if (sql.includes('MAX("Code")')) return [{ LAST_CODE: '00000041' }];
+    return [];
+  } });
+  try {
+    const comment = 'Ana Pérez ' + 'x'.repeat(30); // sin fechas: no consulta duplicados
+    await assert.rejects(service.addVacation({ EMPID: 1234567, COMMENT: comment, NAMEEMP: 'Ana Pérez' }), (e) => {
+      assert.equal(e.getStatus(), 422);
+      assert.deepEqual(e.getResponse().campos, [{ campo: 'COMMENT', largo: 40, max: 20 }]);
+      assert.match(e.getResponse().message, /COMMENT \(tiene 40 caracteres, máximo 20\)/);
+      return true;
+    });
+    assert.ok(!sqls.some((s) => s.startsWith('INSERT')), 'no debe enviar el INSERT');
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /COMMENT 40 de 20 caracteres/);
+    assert.ok(!logs[0].includes('Ana'), 'el log no lleva el valor');
+
+    // El largo de las columnas se lee una sola vez.
+    await assert.rejects(service.addVacation({ EMPID: 5, COMMENT: 'x'.repeat(21) }), status(422));
+    assert.equal(sqls.filter((s) => s.includes('SYS')).length, 1);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('SAP: si no se puede leer el largo de las columnas, el INSERT se envía igual', async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  let inserto = false;
+  const service = new VacacionesService({ query: async (sql) => {
+    if (sql.includes('SYS')) throw Object.assign(new Error('sin permiso'), { code: 258 });
+    if (sql.includes('MAX("Code")')) return [{ LAST_CODE: '00000041' }];
+    if (sql.startsWith('INSERT')) inserto = true;
+    return [];
+  } });
+  try {
+    const result = await service.addVacation({ EMPID: 5, COMMENT: 'x'.repeat(500) });
+    assert.equal(result.code, '00000042');
+    assert.ok(inserto);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+/** HANA falsa para los caminos que reemiten boletas: guarda cada INSERT a @PLVCH. */
+function hanaDeBoletas(boletas, extra = () => undefined) {
+  const inserts = [];
+  const anuladas = [];
+  const db = {
+    query: async (sql, params) => {
+      const r = extra(sql, params);
+      if (r !== undefined) return r;
+      if (sql.includes('MAX("Code")')) return [{ LAST_CODE: '00000060' }];
+      if (sql.startsWith('INSERT') && sql.includes('@PLVCH')) { inserts.push(params); return []; }
+      if (sql.includes(`SET "U_ESTADO" = 'R'`)) { anuladas.push(params[0]); return []; }
+      if (sql.includes('SELECT *') && sql.includes('@PLVCH')) return boletas;
+      return [];
+    },
+    transaction: async (work) => work(async (sql) => (sql.includes('MAX') ? [{ ID: 99 }] : [])),
+  };
+  return { db, inserts, anuladas };
+}
+
+test('SAP: rechazar una fecha ubica la boleta corta por mes y la reemite sin ese día', async () => {
+  const { db, inserts, anuladas } = hanaDeBoletas([
+    { Code: '00000050', U_EMPID: 5, U_COMMENT: '10 al 12/03/2099', U_ESTADO: 'A', U_FROMDATE: '2099-03-10', U_TODATE: '2099-03-12' },
+    // Mismo mes, otra vacación: el LIKE por "/03/2099" la trae, pero no tiene el 11.
+    { Code: '00000051', U_EMPID: 5, U_COMMENT: '20/03/2099', U_ESTADO: 'A', U_FROMDATE: '2099-03-20', U_TODATE: '2099-03-20' },
+  ]);
+  const result = await new VacacionesService(db).actualizarEstadoSap({ emp_id: 5, estado: 'RECHAZADO', fechas: ['2099-03-11'] });
+  assert.deepEqual(result.codes, ['00000050']);
+  assert.deepEqual(anuladas, ['00000050']);
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0][6], '10, 12/03/2099');
+});
+
+test('rechazo parcial: una boleta vieja en formato largo se reemite en el corto', async () => {
+  const { db, inserts, anuladas } = hanaDeBoletas([{
+    Code: '00000050', U_EMPID: 5, U_ESTADO: 'A', U_FROMDATE: '2099-03-10', U_TODATE: '2099-03-13',
+    U_COMMENT: 'Viaje, 10-03-2099: COMPLETO, 11-03-2099: COMPLETO, 12-03-2099: TARDE, 13-03-2099: COMPLETO',
+  }], (sql) => {
+    if (sql.includes('"ESTADO", "TIPO", "MANAGER_ID"')) return [{ EMP_ID: 5, ESTADO: 'APROBADO', TIPO: 'V' }];
+    if (sql.includes('VAC_DETALLE_FECHAS')) return ['2099-03-10', '2099-03-11', '2099-03-12', '2099-03-13']
+      .map((FECHA) => ({ FECHA, TURNO: FECHA.endsWith('12') ? 'TARDE' : 'COMPLETO' }));
+    return undefined;
+  });
+  const service = new VacacionesService(db, { diasRechazados: async () => {} });
+  const result = await service.rechazoParcial({ id_solicitud: 7, fechas_rechazadas: ['2099-03-11'] });
+  assert.equal(result.sap.estado, 'reemitida');
+  assert.deepEqual(anuladas, ['00000050']);
+  assert.equal(inserts[0][6], '10, 12 (tarde), 13/03/2099 | Viaje');
 });
 
 test('PDF de solicitud: valida y genera un PDF', () => {

@@ -17,6 +17,8 @@ type Body = Record<string, any>;
 const ESTADOS = ['APROBADO', 'RECHAZADO'];
 /** @PLVCH guarda el estado en una letra. */
 const SAP_ESTADOS: Record<string, string> = { APROBADO: 'A', RECHAZADO: 'R' };
+/** Columnas de texto: las únicas en las que HANA rechaza un valor largo con el código 274. */
+const TIPOS_TEXTO = new Set(['NVARCHAR', 'VARCHAR', 'NCHAR', 'CHAR', 'ALPHANUM', 'SHORTTEXT']);
 /** Tope del OR de fechas contra U_COMMENT: dos meses de vacación es más que de sobra. */
 const MAX_FECHAS_SAP = 62;
 /** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
@@ -108,6 +110,88 @@ export function periodosSap(fechasIso: string[]): { periodos: { desde: string; h
     periodos: tramos.map((t) => ({ desde: t[0], hasta: ultimo(t) as string, dias: t.length })),
     colapsado: false,
   };
+}
+
+type Turno = 'COMPLETO' | 'MAÑANA' | 'TARDE';
+/** Un día de vacación tal como lo guarda U_COMMENT: la fecha en DD-MM-AAAA y su turno. */
+export type DiaComment = { ddmm: string; turno: Turno };
+
+const FECHA_DDMM = /\d{2}-\d{2}-\d{4}/g;
+const TURNO_CORTO: Record<Turno, string> = { COMPLETO: '', MAÑANA: ' (mañana)', TARDE: ' (tarde)' };
+const ITEM_CORTO = String.raw`\d{2}(?: al \d{2})?(?: \((?:mañana|tarde)\))?`;
+const GRUPO_CORTO = String.raw`${ITEM_CORTO}(?:, ${ITEM_CORTO})*\/\d{2}\/\d{4}`;
+const COMMENT_CORTO = new RegExp(String.raw`^(${GRUPO_CORTO}(?:; ${GRUPO_CORTO})*)(?: \| ([\s\S]*))?$`);
+
+/**
+ * Lee U_COMMENT en cualquiera de sus dos formatos:
+ *
+ * - largo, el que arma la app al aprobar: `texto libre, 10-11-2026: COMPLETO, 11-11-2026: TARDE`.
+ *   Son ~22 caracteres por día, y la columna se llena con unos 11 días.
+ * - corto, el que se guarda ahora: `10 al 14, 17 (tarde)/11/2026; 01 al 03/12/2026 | texto libre`.
+ *   Días del mismo mes juntos, los seguidos como rango y el turno solo si no es completo.
+ *
+ * null si trae fechas en una forma que no se reconoce: quien llame deja el texto como está.
+ */
+export function leerComment(comment: unknown): { dias: DiaComment[]; texto: string; corto: boolean } | null {
+  const raw = String(comment ?? '').trim();
+  const corto = raw.match(COMMENT_CORTO);
+  if (corto) {
+    const dias: DiaComment[] = [];
+    for (const grupo of corto[1].split('; ')) {
+      const [, items, mes, anio] = grupo.match(/^(.*)\/(\d{2})\/(\d{4})$/) as RegExpMatchArray;
+      for (const item of items.split(', ')) {
+        const [, desde, hasta, turno] = item.match(/^(\d{2})(?: al (\d{2}))?(?: \((mañana|tarde)\))?$/) as RegExpMatchArray;
+        for (let d = Number(desde); d <= Number(hasta ?? desde); d++) {
+          dias.push({ ddmm: `${String(d).padStart(2, '0')}-${mes}-${anio}`, turno: (turno?.toUpperCase() ?? 'COMPLETO') as Turno });
+        }
+      }
+    }
+    return { dias, texto: corto[2] ?? '', corto: true };
+  }
+
+  const dias: DiaComment[] = [];
+  const texto: string[] = [];
+  for (const parte of raw ? raw.split(', ') : []) {
+    const dia = parte.match(/^(\d{2}-\d{2}-\d{4})(?::\s*(COMPLETO|MAÑANA|TARDE))?$/i);
+    if (dia) dias.push({ ddmm: dia[1], turno: (dia[2]?.toUpperCase() ?? 'COMPLETO') as Turno });
+    else if (parte.match(FECHA_DDMM)) return null;
+    else texto.push(parte);
+  }
+  return { dias, texto: texto.join(', '), corto: false };
+}
+
+/** Arma U_COMMENT en el formato corto (ver leerComment). Sin días, devuelve el texto tal cual. */
+export function escribirComment(dias: DiaComment[], texto: string): string {
+  const iso = (ddmm: string) => ddmm.split('-').reverse().join('-');
+  const unicos = [...new Map(dias.map((d) => [d.ddmm, d])).values()].sort((a, b) => iso(a.ddmm).localeCompare(iso(b.ddmm)));
+
+  const grupos: { mes: string; items: string[] }[] = [];
+  let tramo: { dia: number; hasta: number; turno: Turno } | null = null;
+  const cerrar = () => {
+    if (!tramo) return;
+    const dd = (n: number) => String(n).padStart(2, '0');
+    grupos[grupos.length - 1].items.push(
+      `${dd(tramo.dia)}${tramo.hasta > tramo.dia ? ` al ${dd(tramo.hasta)}` : ''}${TURNO_CORTO[tramo.turno]}`);
+    tramo = null;
+  };
+  for (const { ddmm, turno } of unicos) {
+    const mes = ddmm.slice(3); // MM-AAAA
+    const dia = Number(ddmm.slice(0, 2));
+    if (grupos[grupos.length - 1]?.mes !== mes) {
+      cerrar();
+      grupos.push({ mes, items: [] });
+    }
+    if (tramo && tramo.turno === turno && tramo.hasta === dia - 1) tramo.hasta = dia;
+    else {
+      cerrar();
+      tramo = { dia, hasta: dia, turno };
+    }
+  }
+  cerrar();
+
+  const fechas = grupos.map((g) => `${g.items.join(', ')}/${g.mes.replace('-', '/')}`).join('; ');
+  if (!fechas) return texto;
+  return texto ? `${fechas} | ${texto}` : fechas;
 }
 
 /** Separa listas que HANA devuelve concatenadas en una sola columna. */
@@ -575,10 +659,36 @@ export class VacacionesService {
     return {
       success: true,
       data: rows.map((r) => ({
-        code: r.Code, docvac: r.U_DOCVAC, fecha: r.U_FECHA, comment: r.U_COMMENT,
+        // `comment` sale en el formato largo aunque SAP guarde el corto: la app busca
+        // la boleta de una fecha con comment.includes('DD-MM-AAAA').
+        code: r.Code, docvac: r.U_DOCVAC, fecha: r.U_FECHA, comment: this.commentLargo(r.U_COMMENT),
+        fechas: this.fechasDeComment(r.U_COMMENT),
         fromdate: r.U_FROMDATE, todate: r.U_TODATE, numdias: r.U_NUMDIAS, estado: r.U_ESTADO,
       })),
     };
+  }
+
+  /** U_COMMENT como lo arma la app (`texto, DD-MM-AAAA: TURNO, ...`), lo guarde SAP como lo guarde. */
+  private commentLargo(comment: unknown) {
+    const leido = leerComment(comment);
+    if (!leido?.corto) return comment ?? null;
+    return [leido.texto, ...leido.dias.map((d) => `${d.ddmm}: ${d.turno}`)].filter(Boolean).join(', ');
+  }
+
+  /**
+   * Filtro SQL de las filas que pueden tener alguna de estas fechas, en cualquiera de los
+   * dos formatos de U_COMMENT: la fecha entera (largo) o su "/MM/AAAA" (corto). Es solo
+   * para no traer todo el historial; la comprobación exacta la hace conFechas.
+   */
+  private filtroFechasComment(ddmm: string[]) {
+    const params = [...new Set([...ddmm, ...ddmm.map((f) => `/${f.slice(3).replace('-', '/')}`)])];
+    return { sql: `(${params.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})`, params };
+  }
+
+  /** Las filas cuyo U_COMMENT tiene de verdad alguna de estas fechas. */
+  private conFechas(filas: Row[], ddmm: string[]) {
+    const buscadas = new Set(ddmm);
+    return filas.filter((f) => this.fechasDeComment(f.U_COMMENT).some((fecha) => buscadas.has(fecha)));
   }
 
   async addVacation(input: Body) {
@@ -589,18 +699,26 @@ export class VacacionesService {
     }
     data.EMPID = integer(data.EMPID, 'EMPID');
 
-    // Evitar duplicados: las fechas solicitadas vienen en COMMENT como DD-MM-AAAA.
-    const fechas: string[] = String(data.COMMENT ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? [];
+    // La app manda COMMENT en el formato largo; se guarda en el corto para que una
+    // vacación larga entre en la columna (ver leerComment). Si trae algo que no se
+    // sabe leer, va tal cual.
+    const leido = leerComment(data.COMMENT);
+    if (leido) data.COMMENT = escribirComment(leido.dias, leido.texto);
+
+    // Evitar duplicados con las fechas que trae COMMENT, en DD-MM-AAAA.
+    const fechas: string[] = [...new Set(leido
+      ? leido.dias.map((d) => d.ddmm)
+      : String(data.COMMENT ?? '').match(FECHA_DDMM) ?? [])];
     if (fechas.length) {
-      const registros = await this.query(
+      const filtro = this.filtroFechasComment(fechas);
+      const registros = this.conFechas(await this.query(
         `SELECT "U_COMMENT" FROM "BD_MINOIL_PROD"."@PLVCH"
-         WHERE "U_EMPID" = ? AND "U_ESTADO" != 'R'
-         AND (${fechas.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})`,
+         WHERE "U_EMPID" = ? AND "U_ESTADO" != 'R' AND ${filtro.sql}`,
         // Sin filtrar por U_FROMDATE/U_TODATE: en SAP esas columnas son solo el primer periodo
         // (los demás van en FROMDATE1..3), así que una fecha repetida en otro periodo se perdería.
-        [data.EMPID, ...fechas], 'duplicados @PLVCH');
+        [data.EMPID, ...filtro.params], 'duplicados @PLVCH'), fechas);
       if (registros.length) {
-        const duplicadas = fechas.filter((f) => registros.some((r) => String(r.U_COMMENT ?? '').includes(f)));
+        const duplicadas = fechas.filter((f) => registros.some((r) => this.fechasDeComment(r.U_COMMENT).includes(f)));
         throw new ConflictException({
           success: false,
           message: `Las siguientes fechas ya tienen una vacación registrada: ${duplicadas.join(', ')}`,
@@ -629,15 +747,62 @@ export class VacacionesService {
       ['U_FROMDATE4', data.FROMDATE4], ['U_TODATE4', data.TODATE4],
     ];
 
+    const largos = await this.camposQueNoEntran(columns);
+    if (largos.length) {
+      // Solo el nombre del campo y los largos: el valor tiene datos personales.
+      console.warn(`[VACACIONES] INSERT @PLVCH no enviado, no entra en SAP: ${
+        largos.map((c) => `${c.campo} ${c.largo} de ${c.max} caracteres`).join(', ')}`);
+      throw new UnprocessableEntityException({
+        success: false,
+        message: `SAP no admite un texto tan largo en ${largos.map((c) => `${c.campo} (tiene ${c.largo} caracteres, máximo ${c.max})`).join(', ')}.`,
+        campos: largos,
+      });
+    }
+
     try {
       await this.db.query(
         `INSERT INTO "BD_MINOIL_PROD"."@PLVCH" (${columns.map(([c]) => `"${c}"`).join(', ')})
          VALUES (${columns.map(() => '?').join(', ')})`, columns.map(([, v]) => v), true);
     } catch (error: any) {
-      console.error(`[VACACIONES] Falló INSERT @PLVCH; código HANA: ${error.code ?? 'no disponible'}`);
+      console.error(`[VACACIONES] Falló INSERT @PLVCH; código HANA: ${error.code ?? 'no disponible'}${
+        error.code === 274 ? ' (un valor es más largo que su columna)' : ''}`);
       throw new HttpException({ success: false, message: 'Error al registrar la vacación' }, 500);
     }
     return { success: true, message: 'Vacación registrada correctamente', code };
+  }
+
+  /** Largo máximo de cada columna de texto de @PLVCH. Se lee una vez de SYS y queda en memoria. */
+  private largosPlvch?: Promise<Map<string, number>>;
+
+  private largosMaximosPlvch(): Promise<Map<string, number>> {
+    this.largosPlvch ??= this.db.query(
+      `SELECT "COLUMN_NAME", "DATA_TYPE_NAME", "LENGTH" FROM "SYS"."TABLE_COLUMNS"
+       WHERE "SCHEMA_NAME" = 'BD_MINOIL_PROD' AND "TABLE_NAME" = '@PLVCH'`, [], true)
+      .then((rows: unknown) => {
+        const largos = new Map<string, number>();
+        for (const r of (Array.isArray(rows) ? rows : []) as Row[]) {
+          const max = Number(r.LENGTH);
+          if (TIPOS_TEXTO.has(String(r.DATA_TYPE_NAME).toUpperCase()) && max > 0) largos.set(String(r.COLUMN_NAME), max);
+        }
+        if (!largos.size) this.largosPlvch = undefined; // sin datos: se vuelve a intentar la próxima vez
+        return largos;
+      })
+      .catch((error: any) => {
+        this.largosPlvch = undefined;
+        console.warn(`[VACACIONES] No se pudo leer el largo de las columnas de @PLVCH; código HANA: ${error?.code ?? 'no disponible'}`);
+        return new Map<string, number>();
+      });
+    return this.largosPlvch;
+  }
+
+  /** Campos cuyo valor no entra en su columna de @PLVCH, que HANA rechazaría con el código 274. */
+  private async camposQueNoEntran(columns: [string, unknown][]) {
+    const maximos = await this.largosMaximosPlvch();
+    return columns.flatMap(([columna, valor]) => {
+      const max = maximos.get(columna);
+      const largo = isBlank(valor) ? 0 : String(valor).length;
+      return max !== undefined && largo > max ? [{ campo: columna.replace(/^U_/, ''), largo, max }] : [];
+    });
   }
 
   /**
@@ -669,15 +834,16 @@ export class VacacionesService {
 
     const filtro = code
       ? { sql: '"Code" = ?', params: [code] as unknown[] }
-      : { sql: `(${fechas.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})`, params: fechas };
+      : this.filtroFechasComment(fechas);
 
     // SELECT *, no solo las tres columnas que se miran acá: si la boleta cubre días
     // vigentes hay que reemitirla, y reemitirBoleta copia todos los metadatos de la fila
     // (U_EMPID incluido). Con un SELECT acotado la boleta nueva saldría sin empleado.
-    const filas = await this.query(
+    const encontradas = await this.query(
       `SELECT * FROM "BD_MINOIL_PROD"."@PLVCH"
        WHERE "U_EMPID" = ? AND ${filtro.sql}`,
       [empId, ...filtro.params], 'localizar @PLVCH');
+    const filas = code ? encontradas : this.conFechas(encontradas, fechas);
 
     if (!filas.length) {
       throw new NotFoundException({
@@ -756,11 +922,17 @@ export class VacacionesService {
 
   /** Fechas DD-MM-AAAA que @PLVCH guarda dentro de U_COMMENT. */
   private fechasDeComment(comment: unknown): string[] {
-    return (String(comment ?? '').match(/\d{2}-\d{2}-\d{4}/g) ?? []);
+    const leido = leerComment(comment);
+    return leido ? leido.dias.map((d) => d.ddmm) : (String(comment ?? '').match(FECHA_DDMM) ?? []);
   }
 
-  /** Reconstruye U_COMMENT quitando las fechas indicadas y conservando turnos y prefijo libre. */
+  /**
+   * Reconstruye U_COMMENT quitando las fechas indicadas y conservando turnos y texto libre.
+   * Sale en el formato corto aunque la boleta vieja estuviera en el largo.
+   */
   private commentSin(comment: unknown, quitarDdmm: Set<string>): string {
+    const leido = leerComment(comment);
+    if (leido) return escribirComment(leido.dias.filter((d) => !quitarDdmm.has(d.ddmm)), leido.texto);
     return String(comment ?? '')
       .split(', ')
       .filter((parte) => {
@@ -839,12 +1011,13 @@ export class VacacionesService {
     const rechazadasDdmm = new Set(rechazadas.map(aDdmm));
 
     // 2. Boleta vigente de SAP que cubre esas fechas.
-    const [boleta] = await this.query(
+    const filtro = this.filtroFechasComment([...rechazadasDdmm]);
+    const [boleta] = this.conFechas(await this.query(
       `SELECT * FROM "BD_MINOIL_PROD"."@PLVCH"
        WHERE "U_EMPID" = ? AND ("U_ESTADO" IS NULL OR "U_ESTADO" <> 'R')
-       AND (${rechazadas.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})
+       AND ${filtro.sql}
        ORDER BY "Code" DESC`,
-      [integer(solicitud.EMP_ID, 'emp_id'), ...rechazadas.map(aDdmm)], 'localizar boleta @PLVCH');
+      [integer(solicitud.EMP_ID, 'emp_id'), ...filtro.params], 'localizar boleta @PLVCH'), [...rechazadasDdmm]);
 
     const resultadoSap = boleta
       ? await this.reemitirBoleta(boleta, rechazadasDdmm)
