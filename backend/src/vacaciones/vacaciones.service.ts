@@ -446,6 +446,68 @@ export class VacacionesService {
   }
 
   /**
+   * Programadas sin aprobar cuyos días YA pasaron todos. Las más viejas primero.
+   *
+   * Solo TIPO = PROGRAMADA: una SOLICITADA o una SUGERIDA sin aprobar que venció es
+   * otra conversación (la pidió la persona, o se la ofreció su jefatura), y no entra acá.
+   *
+   * Se exige que haya pasado la ÚLTIMA fecha, no cualquiera: en una solicitud de varios
+   * días con la mitad por venir todavía queda algo que aprobar.
+   */
+  async programadasVencidasSinAprobar(limite: number) {
+    const filas = await this.query(
+      `SELECT s."ID_SOLICITUD", s."EMP_ID", s."ESTADO", MIN(d."FECHA") AS "PRIMERA", MAX(d."FECHA") AS "ULTIMA"
+       FROM "MINOILDES"."VAC_SOLICITUD" s
+       JOIN "MINOILDES"."VAC_DETALLE_FECHAS" d ON d."ID_SOLICITUD" = s."ID_SOLICITUD"
+       WHERE UPPER(TRIM(s."TIPO")) = \'PROGRAMADA\'
+         AND UPPER(TRIM(s."ESTADO")) IN (${ESTADOS_SIN_APROBAR.map(() => '?').join(', ')})
+       GROUP BY s."ID_SOLICITUD", s."EMP_ID", s."ESTADO"
+       HAVING MAX(d."FECHA") < TO_DATE(?, \'YYYY-MM-DD\')
+       ORDER BY MAX(d."FECHA")
+       LIMIT ?`,
+      [...ESTADOS_SIN_APROBAR, hoyLaPaz(), limite], 'programadas vencidas');
+
+    return filas.flatMap((f) => {
+      const id = Number(f.ID_SOLICITUD);
+      const primera = toIsoDate(f.PRIMERA);
+      const ultima = toIsoDate(f.ULTIMA);
+      if (!Number.isInteger(id) || id <= 0 || !primera || !ultima) return [];
+      return [{ solicitudId: id, empId: String(f.EMP_ID ?? '').trim(), estado: String(f.ESTADO ?? '').trim(), primera, ultima }];
+    });
+  }
+
+  /**
+   * Pasa a RECHAZADO una programada que venció sin aprobarse.
+   *
+   * No pasa por actualizarEstado a propósito, por dos razones. Una, que ahí se publica
+   * el aviso al Hub: esto es una barrida de mantenimiento sobre un año de atraso y
+   * mandaría cientos de mensajes de vacaciones de enero. La persona ya tuvo su aviso
+   * el día anterior, el de "mañana empieza y sigue sin aprobar". Dos, que ese camino
+   * espera una decisión de la jefatura y esto no lo es.
+   *
+   * Vuelve a leer el estado justo antes de escribir: entre el SELECT de la lista y esta
+   * llamada la jefatura pudo aprobarla, y rechazar algo recién aprobado sería peor que
+   * dejarlo vencido un día más.
+   */
+  async vencerProgramada(idSolicitud: number): Promise<'rechazada' | 'omitida'> {
+    const [fila] = await this.query(
+      'SELECT "ESTADO", "TIPO" FROM "MINOILDES"."VAC_SOLICITUD" WHERE "ID_SOLICITUD" = ?',
+      [idSolicitud], 'VAC_SOLICITUD');
+    if (!fila) return 'omitida';
+    if (String(fila.TIPO ?? '').trim().toUpperCase() !== 'PROGRAMADA') return 'omitida';
+    if (!ESTADOS_SIN_APROBAR.includes(String(fila.ESTADO ?? '').trim().toUpperCase())) return 'omitida';
+
+    const { fechas, vencidas } = await this.fechasDeSolicitud(idSolicitud);
+    // Sin fechas no se toca, y basta un día por venir para que siga habiendo qué aprobar.
+    if (!fechas.length || vencidas.length !== fechas.length) return 'omitida';
+
+    await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)',
+      [idSolicitud, 'RECHAZADO', 'Rechazada automáticamente: la fecha programada pasó sin aprobación.'],
+      'VAC_ACTUALIZAR_ESTADO (vencimiento)');
+    return 'rechazada';
+  }
+
+  /**
    * Impide rechazar una vacación aprobada cuyos días ya pasaron.
    *
    * El empleado ya se tomó esos días y la boleta de @PLVCH los respalda. Anularla
