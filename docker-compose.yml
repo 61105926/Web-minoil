@@ -27,6 +27,11 @@ services:
       - NOTIFY_TIMEOUT_MS=${NOTIFY_TIMEOUT_MS:-}
       - VACACIONES_RECORDATORIO_HORA=${VACACIONES_RECORDATORIO_HORA:-}
       - DIRECTORIO_HUB_HORA=${DIRECTORIO_HUB_HORA:-}
+      # Vencimiento de las programadas que nadie aprobó (ver backend/.env.example).
+      # Vacía u "off" lo deja apagado, que es como viene.
+      - VACACIONES_VENCER_HORA=${VACACIONES_VENCER_HORA:-}
+      - VACACIONES_VENCER_SIMULAR=${VACACIONES_VENCER_SIMULAR:-}
+      - VACACIONES_VENCER_TOPE=${VACACIONES_VENCER_TOPE:-}
     restart: unless-stopped
     volumes:
       - app-logs:/app/logs
