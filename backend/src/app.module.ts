@@ -19,6 +19,7 @@ import { SpaModule } from './spa.module';
 import { BoletasModule } from './boletas/boletas.module';
 import { SurveyModule } from './survey/survey.module';
 import { VacacionesModule } from './vacaciones/vacaciones.module';
+import { VacationConfigModule } from './vacation-config/vacation-config.module';
 import { LegacyApiModule } from './legacy-api/legacy-api.module';
 import { NotaDespachoModule } from './nota-despacho/nota-despacho.module';
 import { ControlVehiculoModule } from './control-vehiculo/control-vehiculo.module';
@@ -41,6 +42,7 @@ import { PermisosModule } from './permisos/permisos.module';
     BoletasModule,
     SurveyModule,
     VacacionesModule,
+    VacationConfigModule,
     LegacyApiModule,
     NotaDespachoModule,
     AuthModule,
