@@ -96,6 +96,11 @@ export interface PersonaDirectorio {
   id: string;
   whatsapp?: string;
   email?: string;
+  /**
+   * Ciudad donde trabaja (workCity de SAP). Decide en el Hub quién recibe copia de sus
+   * avisos. Exige un Hub con la migración 0007 (copias): uno anterior rechaza a la persona.
+   */
+  regional?: string;
 }
 
 /** Lo que responde el Hub a cada envío de la carga del directorio. */

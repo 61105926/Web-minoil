@@ -111,3 +111,51 @@ test('recordatorio del día anterior: un aviso sin_aprobar por vacación, y el r
   assert.deepEqual(envio.body.subject, { source: 'rrhh', id: '5', ci: '1234567' });
   assert.deepEqual(envio.body.data, { solicitudId: 101, fechas: ['2099-03-10', '2099-03-11'], dias: 2 });
 });
+
+test('planilla de SAP: la regional sale de workCity, sin espacios de más, y vacía no viene', async () => {
+  const { DirectorioSapService } = require('../dist/notificaciones/directorio-sap.service');
+  // Filas ficticias de R030 y de OHEM.
+  const db = {
+    query: async (sql) => sql.includes('R030')
+      ? [
+          { empID: 11, ci: '9000011', fullName: 'Persona  Uno', mobile: '70000011', workCity: '  LA   PAZ ' },
+          { empID: 12, ci: '9000012', fullName: 'Persona Dos', mobile: '', workCity: '' },
+          { empID: 13, ci: '9000013', fullName: 'Persona Tres' },
+          { empID: 14, ci: '9000014', fullName: 'Persona Cuatro', workCity: 'C'.repeat(150) },
+        ]
+      : [{ empID: 12, email: 'persona.dos@ejemplo.test' }],
+  };
+  const { personas } = await new DirectorioSapService(db).planilla();
+  assert.deepEqual(personas.slice(0, 3), [
+    { empId: '11', ci: '9000011', nombre: 'Persona Uno', celular: '70000011', regional: 'LA PAZ' },
+    { empId: '12', ci: '9000012', nombre: 'Persona Dos', correo: 'persona.dos@ejemplo.test' },
+    { empId: '13', ci: '9000013', nombre: 'Persona Tres' },
+  ]);
+  assert.equal(personas[3].regional.length, 100);
+});
+
+test('carga del personal: la regional viaja al Hub, y quien no la tiene no la manda', async () => {
+  const { SincronizarDirectorioService } = require('../dist/notificaciones/sincronizar-directorio.service');
+  const sap = {
+    planilla: async () => ({
+      personas: [
+        { empId: '11', ci: '9000011', nombre: 'Persona Uno', correo: 'persona.uno@ejemplo.test', regional: 'LA PAZ' },
+        { empId: '12', ci: '9000012', nombre: 'Persona Dos', celular: '70000012' },
+      ],
+      omitidas: 0,
+      conCorreo: true,
+    }),
+  };
+  const enviados = [];
+  const notificaciones = {
+    cargarDirectorio: async (personas) => {
+      enviados.push(...personas);
+      return { estado: 'cargado', resumen: { received: personas.length, created: personas.length, updated: 0, unchanged: 0, failed: 0, ignored: 0, problems: [] } };
+    },
+  };
+  assert.equal(await new SincronizarDirectorioService(sap, notificaciones).cargar(), 'listo');
+  assert.deepEqual(enviados, [
+    { ci: '9000011', name: 'Persona Uno', id: '11', email: 'persona.uno@ejemplo.test', regional: 'LA PAZ' },
+    { ci: '9000012', name: 'Persona Dos', id: '12', whatsapp: '70000012' },
+  ]);
+});

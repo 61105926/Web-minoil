@@ -21,10 +21,13 @@ type Resultado = 'listo' | 'reintentar' | 'detenido';
  * Carga el personal de SAP en el directorio del Hub: todos los días a la hora de
  * DIRECTORIO_HUB_HORA (06:00 de La Paz por defecto) y un minuto después de arrancar.
  *
- * SAP es la fuente oficial. El Hub toma de acá la cédula, el nombre, el celular y el
- * correo de cada persona, y reemplaza lo que se haya corregido en su panel: los datos
- * se corrigen en SAP. Solo escribe lo que cambió, así que correr de más no daña, y un
- * celular o correo vacío en SAP no borra el que el Hub tenía.
+ * SAP es la fuente oficial. El Hub toma de acá la cédula, el nombre, el celular, el
+ * correo y la regional de cada persona, y reemplaza lo que se haya corregido en su
+ * panel: los datos se corrigen en SAP. Solo escribe lo que cambió, así que correr de
+ * más no daña, y un celular, correo o regional vacío en SAP no borra lo que el Hub tenía.
+ *
+ * La regional decide quién recibe copia de los avisos (por ejemplo RRHH de La Paz): los
+ * correos de cada regional se configuran en el panel del Hub, en Copias.
  *
  * Con el celular basta para WhatsApp: el Hub averigua el LID la primera vez que envía.
  */
@@ -132,6 +135,7 @@ export class SincronizarDirectorioService implements OnModuleInit, OnModuleDestr
       id: p.empId,
       ...(p.celular ? { whatsapp: p.celular } : {}),
       ...(p.correo ? { email: p.correo } : {}),
+      ...(p.regional ? { regional: p.regional } : {}),
     }));
     const total = { nuevas: 0, actualizadas: 0, sinCambios: 0, sinCargar: 0, contactosInvalidos: 0 };
     const problemas: string[] = [];
@@ -159,12 +163,13 @@ export class SincronizarDirectorioService implements OnModuleInit, OnModuleDestr
     }
 
     const sinContacto = personas.filter((p) => !p.whatsapp && !p.email).length;
+    const sinRegional = personas.filter((p) => !p.regional).length;
     this.log.log(
       `Personal en el Hub: ${enviadas} de ${personas.length} personas de SAP enviadas` +
         (planilla.omitidas ? ` (${planilla.omitidas} filas sin cédula o nombre no se cargan)` : '') +
         `. Nuevas ${total.nuevas}, actualizadas ${total.actualizadas}, sin cambios ${total.sinCambios}, ` +
         `sin cargar ${total.sinCargar}, celulares o correos inválidos ${total.contactosInvalidos}, ` +
-        `sin celular ni correo en SAP ${sinContacto}.` +
+        `sin celular ni correo en SAP ${sinContacto}, sin regional en SAP ${sinRegional}.` +
         (planilla.conCorreo ? '' : ' Sin correos: no se pudo leer OHEM.'),
     );
     if (problemas.length) {

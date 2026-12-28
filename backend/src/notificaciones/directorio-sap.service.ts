@@ -58,10 +58,10 @@ export class DirectorioSapService {
   }
 
   /**
-   * La planilla entera, para el directorio del Hub. La cédula, el nombre y el celular
-   * salen de R030EncuestadetrabajoDev, la misma fuente de `ciDe`: así la cédula que se
-   * carga es la que después llega en cada aviso. El correo sale de OHEM, el maestro de
-   * empleados de SAP.
+   * La planilla entera, para el directorio del Hub. La cédula, el nombre, el celular y
+   * la regional (workCity) salen de R030EncuestadetrabajoDev, la misma fuente de `ciDe`:
+   * así la cédula que se carga es la que después llega en cada aviso. El correo sale de
+   * OHEM, el maestro de empleados de SAP.
    *
    * Lanza si R030 falla. Si falla OHEM sigue sin correos, y lo dice en `conCorreo`.
    */
@@ -91,7 +91,14 @@ export class DirectorioSapService {
       }
       const celular = String(f?.mobile ?? '').trim();
       const correo = correos?.get(empId) ?? '';
-      personas.push({ empId, ci, nombre, ...(celular ? { celular } : {}), ...(correo ? { correo } : {}) });
+      // El Hub admite hasta 100 caracteres; una ciudad nunca llega, pero un dato raro no debe frenar a la persona.
+      const regional = String(f?.workCity ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      personas.push({
+        empId, ci, nombre,
+        ...(celular ? { celular } : {}),
+        ...(correo ? { correo } : {}),
+        ...(regional ? { regional } : {}),
+      });
     }
     return { personas, omitidas, conCorreo: correos !== null };
   }
@@ -104,4 +111,6 @@ export interface PersonaPlanilla {
   nombre: string;
   celular?: string;
   correo?: string;
+  /** Ciudad donde trabaja (workCity), por ejemplo LA PAZ. En el Hub decide quién recibe copia de sus avisos. */
+  regional?: string;
 }
