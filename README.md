@@ -311,7 +311,7 @@ parámetros enlazados.
 | GET | `/api/vacacion` | `Codigo`, `Empleado`, `Cargo`, `Departamento`, `FechaIngreso`, `FechaSolicitud`, `Estado`, `Observaciones`, `detalle[i][Desde/Hasta/Dias/Turno]` | Genera el PDF de la solicitud |
 | GET | `/api/emp` | `mobile` | `RRHH_Detail_Vacation` |
 | GET | `/api/empleado/info` | `emp_id` | `EMP_INFO_BASICO` |
-| POST | `/api/vacaciones/state` | `id_solicitud`, `estado`, `comentario` | `VAC_ACTUALIZAR_ESTADO` |
+| POST | `/api/vacaciones/state` | `id_solicitud`, `estado`, `comentario`; al aprobar, opcionales `REEMPLAZOS_EMPIDS[]` y `SIN_REEMPLAZO` | `VAC_ACTUALIZAR_ESTADO`. Al aprobar le pasa al Hub de notificaciones el aviso con la boleta en PDF y el aviso a cada reemplazante |
 | POST | `/api/vacaciones/add-vacation` | campos de `@PLVCH` | INSERT `BD_MINOIL_PROD."@PLVCH"` (409 si hay fechas duplicadas) |
 | GET | `/api/recomendar-reemplazante` | `empId` | `RH__API_RecomendarReemplazante` |
 | GET | `/api/reemplazante-vacation` | `emp_id` | `EMP_REEMPLAZOS` |
@@ -353,7 +353,7 @@ Aún sin migrar (falta el código de Laravel): `/api/mensaje-masivo`, `/api/logi
 Pruebas sin HANA (requieren `npm run build`):
 
 ```bash
-node --test scripts/test-legacy-api.cjs scripts/test-vacaciones.cjs
+node --test scripts/test-legacy-api.cjs scripts/test-vacaciones.cjs scripts/test-notificaciones.cjs
 ```
 
 ### Logs del backend

@@ -1,10 +1,16 @@
 import {
   BadRequestException, ConflictException, HttpException, Inject, Injectable, Logger,
-  NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
+  NotFoundException, type OnModuleDestroy, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { DatabaseService } from '../database/database.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import type { TipoEvento } from '../notificaciones/notificaciones.types';
+import { toIsoDate } from './fechas';
+import { detalleDesdeFechas, renderVacacionPdf, type SolicitudVacacion, vacacionLogo } from './vacacion-pdf';
+
+/** Sigue saliendo de acá: lo importan otros módulos y las pruebas. */
+export { toIsoDate };
 
 type Row = Record<string, any>;
 type Body = Record<string, any>;
@@ -65,30 +71,6 @@ function integer(value: unknown, field: string): number {
     throw new BadRequestException(`El campo ${field} debe ser un número entero.`);
   }
   return Number(value);
-}
-
-/** Normaliza AAAA-MM-DD, DD-MM-AAAA o DD/MM/AAAA (con hora opcional) a AAAA-MM-DD; null si no es una fecha. */
-export function toIsoDate(value: unknown): string | null {
-  // El driver de HANA entrega las columnas DATE como texto, pero si alguna vez
-  // devolviera Date, String() de un Date no cae en ninguno de los formatos de
-  // abajo y esto retornaría null. Para una guarda de seguridad eso falla
-  // abierto, así que se normaliza antes.
-  if (value instanceof Date) {
-    if (isNaN(value.getTime())) return null;
-    return value.toLocaleDateString('en-CA');
-  }
-  const raw = String(value ?? '').trim();
-  let match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  let parts = match ? [match[1], match[2], match[3]] : null;
-  if (!parts) {
-    match = raw.match(/^(\d{2})[-/](\d{2})[-/](\d{4})(?:[ T].*)?$/); // admite hora: "DD-MM-AAAA 0:00:00.0"
-    parts = match ? [match[3], match[2], match[1]] : null;
-  }
-  if (!parts) return null;
-  const [y, m, d] = parts.map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
-  return parts.join('-');
 }
 
 /**
@@ -212,9 +194,99 @@ export function escribirComment(dias: DiaComment[], texto: string): string {
 const splitList = (value: unknown, separator: string) =>
   String(value ?? '').split(separator).map((item) => item.trim());
 
+/** Tope de avisos a reemplazantes por solicitud. */
+const MAX_REEMPLAZOS = 10;
+/** El Hub admite hasta 62 fechas por aviso. */
+const MAX_FECHAS_AVISO = 62;
+/**
+ * Cuánto se espera sin otra aprobación (o rechazo) de la misma persona para avisar todo
+ * junto. Las programadas se guardan como una solicitud por día y la jefatura las aprueba
+ * de a muchas: sin esto, aprobar 15 días le mandaría 15 avisos con 15 boletas.
+ */
+const AGRUPAR_MS = 10_000;
+/** Y lo más que se espera desde la primera, aunque sigan llegando. */
+const AGRUPAR_MAX_MS = 60_000;
+
+type TipoResuelta = 'rrhh.vacaciones.aprobada' | 'rrhh.vacaciones.rechazada';
+
+/** Lo que el aviso necesita de una solicitud, leído justo después de cambiarle el estado. */
+type ContextoAviso = {
+  empId: string;
+  tipoSolicitud: string | null;
+  fechas: string[];
+  dias: number;
+  fechaSolicitud: string | null;
+  turnos: { fecha: unknown; turno: unknown }[];
+};
+
+/** Lo que eligió la jefatura en el panel al aprobar: nadie, o quiénes la reemplazan. */
+type SeleccionReemplazo = { sinReemplazo: boolean; ids: string[] };
+const SIN_SELECCION: SeleccionReemplazo = { sinReemplazo: false, ids: [] };
+
+/**
+ * Lee la elección de reemplazantes que manda el panel (REEMPLAZOS_EMPIDS y SIN_REEMPLAZO).
+ * No rechaza nada: es un dato para el aviso, y un formato raro no puede frenar una
+ * aprobación. Lo que no parece un código se descarta.
+ */
+function seleccionDeReemplazo(body: Body): SeleccionReemplazo {
+  const sinReemplazo = body.SIN_REEMPLAZO === true || body.SIN_REEMPLAZO === 'true';
+  const lista: unknown[] = Array.isArray(body.REEMPLAZOS_EMPIDS) ? body.REEMPLAZOS_EMPIDS : [];
+  const ids = lista
+    .filter((v) => typeof v === 'string' || typeof v === 'number')
+    .map((v) => String(v).trim())
+    .filter((v) => /^[\w-]{1,20}$/.test(v));
+  return { sinReemplazo, ids: [...new Set(ids)].slice(0, MAX_REEMPLAZOS) };
+}
+
+/** La elección de un grupo: los elegidos en cualquiera, y "sin reemplazo" solo si nadie eligió. */
+function unirSelecciones(lista: SeleccionReemplazo[]): SeleccionReemplazo {
+  const ids = [...new Set(lista.flatMap((s) => s.ids))].slice(0, MAX_REEMPLAZOS);
+  return { ids, sinReemplazo: !ids.length && lista.some((s) => s.sinReemplazo) };
+}
+
+/** Un nombre para comparar: sin tildes, sin espacios de más y en mayúsculas. */
+const claveNombre = (v: unknown) =>
+  String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+/**
+ * Pasa la elección del panel a códigos de empleado confirmados.
+ *
+ * El panel mezcla códigos reales con el número de orden de la lista de EMP_INFO_BASICO
+ * (1, 2, ...), que no trae códigos: un "2" puede no ser nadie, o ser otra persona. Así que
+ * solo vale un código que esté entre los reemplazantes conocidos del titular, y un número
+ * de orden se traduce por el nombre, si coincide con uno solo de ellos.
+ */
+export function confirmarReemplazos(
+  elegidos: string[],
+  conocidos: { empId: string; nombre: string }[],
+  porOrden: { id?: unknown; name?: unknown }[],
+): string[] {
+  const confirmados = new Set<string>();
+  for (const id of elegidos) {
+    if (conocidos.some((c) => c.empId === id)) {
+      confirmados.add(id);
+      continue;
+    }
+    const nombre = claveNombre(porOrden.find((r) => String(r.id) === id)?.name);
+    if (!nombre) continue;
+    const mismos = new Set(conocidos.filter((c) => claveNombre(c.nombre) === nombre).map((c) => c.empId));
+    if (mismos.size === 1) confirmados.add([...mismos][0]);
+  }
+  return [...confirmados];
+}
+
 @Injectable()
-export class VacacionesService {
+export class VacacionesService implements OnModuleDestroy {
   private readonly log = new Logger('Vacaciones');
+
+  /** Avisos de aprobada o rechazada que esperan a juntarse, por tipo y persona. */
+  private readonly avisosEnEspera = new Map<string, {
+    tipo: TipoResuelta;
+    empId: string;
+    solicitudes: { idSolicitud: number; ctx: ContextoAviso; comentario: string; seleccion: SeleccionReemplazo }[];
+    desde: number;
+    timer?: NodeJS.Timeout;
+  }>();
 
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
@@ -304,6 +376,9 @@ export class VacacionesService {
     const comentario = isBlank(body.comentario) ? '' : String(body.comentario);
     if (comentario.length > 200) throw new BadRequestException('El comentario admite máximo 200 caracteres.');
 
+    // Solo al aprobar: a quién eligió la jefatura como reemplazo, para avisarle.
+    const seleccion = estado === 'APROBADO' ? seleccionDeReemplazo(body) : SIN_SELECCION;
+
     if (ESTADOS_QUE_APRUEBAN.includes(estado)) await this.verificarNoVencida(idSolicitud);
     // ELIMINADO va con la misma guarda que RECHAZADO: la ruta es pública, y sacar de la
     // lista una aprobada cuyos días ya se gozaron dejaría el R-300 diciendo que nunca se
@@ -314,7 +389,7 @@ export class VacacionesService {
       'VAC_ACTUALIZAR_ESTADO');
 
     // Después del cambio, nunca antes: el aviso cuenta un hecho, no una intención.
-    await this.derivarCambioDeEstado(idSolicitud, estado, comentario);
+    await this.derivarCambioDeEstado(idSolicitud, estado, comentario, seleccion);
 
     return { success: true, message: 'Solicitud actualizada correctamente', data: { id_solicitud: idSolicitud, estado } };
   }
@@ -354,14 +429,14 @@ export class VacacionesService {
    * personas y nosotros solo decimos a quién nos referimos. TOTAL_DIAS sale de la
    * base y no de contar fechas, porque hay medios días.
    */
-  private async contextoDeNotificacion(idSolicitud: number) {
+  private async contextoDeNotificacion(idSolicitud: number): Promise<ContextoAviso | null> {
     const [fila] = await this.query(
-      `SELECT "EMP_ID", "TIPO", "TOTAL_DIAS" FROM "MINOILDES"."VAC_SOLICITUD"
+      `SELECT "EMP_ID", "TIPO", "TOTAL_DIAS", "FECHA_SOLICITUD" FROM "MINOILDES"."VAC_SOLICITUD"
        WHERE "ID_SOLICITUD" = ?`,
       [idSolicitud], 'contexto de notificación');
     if (!fila) return null;
 
-    const { fechas } = await this.fechasDeSolicitud(idSolicitud);
+    const { fechas, filas } = await this.fechasDeSolicitud(idSolicitud);
     if (!fechas.length) return null;
 
     const dias = Number(fila.TOTAL_DIAS);
@@ -372,11 +447,19 @@ export class VacacionesService {
       // Si TOTAL_DIAS viniera vacío, contar fechas es la mejor aproximación: el
       // esquema del Hub exige un número positivo y un 0 haría fallar el evento.
       dias: Number.isFinite(dias) && dias > 0 ? dias : fechas.length,
+      // Para la boleta: el día en que se pidió y el turno de cada fecha.
+      fechaSolicitud: toIsoDate(fila.FECHA_SOLICITUD),
+      turnos: filas.map((f) => ({ fecha: f.FECHA, turno: f.TURNO })),
     };
   }
 
   /**
    * Deriva el cambio de estado al proyecto de notificaciones.
+   *
+   * No publica en el momento: junta lo que se aprueba (o rechaza) de una misma persona en
+   * unos segundos y lo avisa una sola vez (ver AGRUPAR_MS). La aprobada va con la boleta en
+   * PDF, el mismo R-300 de /api/vacacion armado con los datos de la base, y después se les
+   * avisa a los reemplazantes. Antes lo hacía el bot, llamado desde el navegador.
    *
    * No se deriva desde actualizarEstadoSap: ese endpoint es el espejo en SAP de un
    * rechazo que este camino ya avisó, y emitir en los dos mandaría el aviso duplicado.
@@ -385,26 +468,224 @@ export class VacacionesService {
    * error al llamador le haría creer que la aprobación no salió, que es peor que un
    * aviso perdido.
    */
-  private async derivarCambioDeEstado(idSolicitud: number, estado: string, comentario: string) {
-    const tipo: TipoEvento | null =
+  private async derivarCambioDeEstado(
+    idSolicitud: number, estado: string, comentario: string, seleccion: SeleccionReemplazo = SIN_SELECCION,
+  ) {
+    const tipo: TipoResuelta | null =
       estado === 'APROBADO' ? 'rrhh.vacaciones.aprobada'
       : estado === 'RECHAZADO' ? 'rrhh.vacaciones.rechazada'
       : null;
     if (!tipo) return;
 
     try {
+      // El contexto se lee ya, justo después del cambio; lo que se demora es el aviso.
       const ctx = await this.contextoDeNotificacion(idSolicitud);
       if (!ctx) return;
-      await this.notificaciones.solicitudResuelta({ tipo, solicitudId: idSolicitud, comentario, ...ctx });
+      this.encolarAviso(tipo, idSolicitud, ctx, comentario, seleccion);
     } catch (e) {
       this.log.warn(`No se pudo derivar ${tipo} de la solicitud ${idSolicitud}: ${(e as Error)?.message ?? e}`);
     }
   }
 
-  /** Fechas de la solicitud (ISO, ordenadas) y cuáles ya pasaron. */
+  private encolarAviso(
+    tipo: TipoResuelta, idSolicitud: number, ctx: ContextoAviso, comentario: string, seleccion: SeleccionReemplazo,
+  ) {
+    const clave = `${tipo}:${ctx.empId}`;
+    const ahora = Date.now();
+    let grupo = this.avisosEnEspera.get(clave);
+    if (!grupo) {
+      grupo = { tipo, empId: ctx.empId, solicitudes: [], desde: ahora };
+      this.avisosEnEspera.set(clave, grupo);
+    }
+    // La misma solicitud dos veces (un doble clic) cuenta una sola.
+    if (!grupo.solicitudes.some((s) => s.idSolicitud === idSolicitud)) {
+      grupo.solicitudes.push({ idSolicitud, ctx, comentario, seleccion });
+    }
+    if (grupo.timer) clearTimeout(grupo.timer);
+    const espera = Math.max(0, Math.min(AGRUPAR_MS, grupo.desde + AGRUPAR_MAX_MS - ahora));
+    grupo.timer = setTimeout(() => { void this.soltarAviso(clave); }, espera);
+    grupo.timer.unref();
+  }
+
+  /** Publica ya lo que esté esperando a juntarse. Lo usan las pruebas y el apagado. */
+  async avisarPendientes(): Promise<void> {
+    await Promise.all([...this.avisosEnEspera.keys()].map((clave) => this.soltarAviso(clave)));
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.avisarPendientes();
+  }
+
+  /** Publica un grupo que estaba esperando. Nunca lanza. */
+  private async soltarAviso(clave: string) {
+    const grupo = this.avisosEnEspera.get(clave);
+    if (!grupo) return;
+    this.avisosEnEspera.delete(clave);
+    if (grupo.timer) clearTimeout(grupo.timer);
+
+    const solicitudes = [...grupo.solicitudes].sort((a, b) => a.idSolicitud - b.idSolicitud);
+    const ids = solicitudes.map((s) => s.idSolicitud);
+    try {
+      const tipos = new Set(solicitudes.map((s) => String(s.ctx.tipoSolicitud ?? '').trim().toUpperCase()));
+      const ctx: ContextoAviso = {
+        empId: grupo.empId,
+        tipoSolicitud: tipos.size === 1 ? solicitudes[0].ctx.tipoSolicitud : null,
+        fechas: [...new Set(solicitudes.flatMap((s) => s.ctx.fechas))].sort(),
+        dias: solicitudes.reduce((total, s) => total + s.ctx.dias, 0),
+        fechaSolicitud: solicitudes.map((s) => s.ctx.fechaSolicitud).filter((f): f is string => !!f).sort()[0] ?? null,
+        turnos: solicitudes.flatMap((s) => s.ctx.turnos),
+      };
+      const comentario = solicitudes.map((s) => s.comentario.trim()).find(Boolean) ?? '';
+      if (ctx.fechas.length > MAX_FECHAS_AVISO) {
+        this.log.warn(`Solicitudes ${ids.join(', ')}: ${ctx.fechas.length} fechas; al Hub van las primeras ${MAX_FECHAS_AVISO}.`);
+      }
+      const aviso = {
+        empId: ctx.empId, tipoSolicitud: ctx.tipoSolicitud, fechas: ctx.fechas.slice(0, MAX_FECHAS_AVISO), dias: ctx.dias,
+      };
+      // Una sola solicitud conserva la clave de siempre; un grupo lleva una propia de ese conjunto.
+      const claveHub = ids.length === 1
+        ? `${ids[0]}`
+        : `${ids[0]}+${ids.length - 1}:${createHash('sha256').update(ids.join(',')).digest('hex').slice(0, 16)}`;
+
+      if (grupo.tipo === 'rrhh.vacaciones.rechazada') {
+        await this.notificaciones.solicitudResuelta({
+          tipo: grupo.tipo, solicitudId: ids[0], clave: claveHub, comentario, ...aviso,
+        });
+        return;
+      }
+
+      // La boleta y el aviso a los reemplazantes necesitan el nombre, el cargo y el ingreso.
+      const empleado = await this.empleadoParaAviso(ctx.empId);
+      const boleta = this.boletaAprobada(ids[0], ctx, empleado, comentario);
+      await this.notificaciones.solicitudResuelta({
+        tipo: grupo.tipo, solicitudId: ids[0], clave: claveHub, comentario, ...aviso, boleta,
+      });
+      await this.avisarReemplazos(ids, claveHub, aviso, empleado, unirSelecciones(solicitudes.map((s) => s.seleccion)));
+    } catch (e) {
+      this.log.warn(`No se pudo avisar ${grupo.tipo} de ${ids.join(', ')}: ${(e as Error)?.message ?? e}`);
+    }
+  }
+
+  /** El empleado de EMP_INFO_BASICO, o null si no se pudo leer: el aviso sale igual. */
+  private async empleadoParaAviso(empId: string): Promise<Row | null> {
+    try {
+      const [empleado] = await this.getEmpleadoData(empId);
+      return empleado ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * La boleta (formulario R-300) de lo recién aprobado, con todos sus días. Sale de la base,
+   * no de lo que mande el navegador. null si falta el empleado o las fechas: el aviso sale
+   * sin PDF.
+   */
+  private boletaAprobada(
+    idSolicitud: number, ctx: ContextoAviso, empleado: Row | null, comentario: string,
+  ): { nombre: string; pdf: Buffer } | null {
+    const valor = (v: unknown) => String(v ?? '').trim();
+    const nombre = valor(empleado?.fullName);
+    const detalle = detalleDesdeFechas(ctx.turnos, ctx.tipoSolicitud);
+    if (!nombre || !detalle.length) {
+      this.log.warn(`Solicitud ${idSolicitud}: sin ${nombre ? 'fechas' : 'los datos del empleado'}, ` +
+        'el aviso de aprobada sale sin la boleta.');
+      return null;
+    }
+    const solicitud: SolicitudVacacion = {
+      Codigo: valor(empleado?.empID) || ctx.empId,
+      Empleado: nombre,
+      Cargo: valor(empleado?.cargo) || '-',
+      Departamento: valor(empleado?.departamento) || valor(empleado?.regional) || '-',
+      FechaIngreso: toIsoDate(empleado?.fechaIngreso) ?? '-',
+      FechaSolicitud: ctx.fechaSolicitud ?? hoyLaPaz(),
+      detalle,
+      Estado: 'APROBADO',
+      Observaciones: comentario.trim() || 'Vacación aprobada',
+    };
+    try {
+      return { nombre: `Boleta_Vacacion_${idSolicitud}.pdf`, pdf: renderVacacionPdf(solicitud, vacacionLogo()) };
+    } catch (e) {
+      this.log.warn(`Solicitud ${idSolicitud}: no se pudo armar la boleta (${(e as Error)?.message ?? e}); ` +
+        'el aviso de aprobada sale sin ella.');
+      return null;
+    }
+  }
+
+  /**
+   * Avisa a cada reemplazante que quedó cubriendo la vacación aprobada.
+   *
+   * Si la jefatura marcó "No tiene reemplazo", a nadie. Si eligió reemplazantes, a esos,
+   * pero solo a los que se pueden confirmar (ver confirmarReemplazos): mejor un aviso que
+   * no sale que uno a la persona equivocada. Si no eligió (las que no son PROGRAMADA no
+   * abren esa ventana), a los que la persona cargó en sus solicitudes.
+   */
+  private async avisarReemplazos(
+    ids: number[],
+    clave: string,
+    aviso: { empId: string; fechas: string[]; dias: number },
+    empleado: Row | null,
+    seleccion: SeleccionReemplazo,
+  ) {
+    if (seleccion.sinReemplazo) return;
+    const titular = String(empleado?.fullName ?? '').trim();
+    if (!titular) {
+      this.log.warn(`Solicitud ${ids[0]}: sin el nombre del titular no se avisa a los reemplazantes.`);
+      return;
+    }
+
+    const conocidos = await this.reemplazantesConCodigo(ids, aviso.empId);
+    let elegidos: string[];
+    if (seleccion.ids.length) {
+      elegidos = confirmarReemplazos(seleccion.ids, conocidos.todos, empleado?.replacements ?? []);
+      const sinConfirmar = seleccion.ids.length - elegidos.length;
+      if (sinConfirmar > 0) {
+        this.log.warn(`Solicitud ${ids[0]}: ${sinConfirmar} reemplazante(s) elegido(s) en el panel no se ` +
+          'pudieron confirmar y no se les avisa.');
+      }
+    } else {
+      elegidos = conocidos.deLasSolicitudes.map((c) => c.empId);
+    }
+
+    const destino = [...new Set(elegidos)].filter((id) => id !== aviso.empId).slice(0, MAX_REEMPLAZOS);
+    await Promise.all(destino.map((empId) => this.notificaciones.reemplazo({
+      empId, solicitudId: ids[0], clave, titular, fechas: aviso.fechas, dias: aviso.dias,
+    })));
+  }
+
+  /**
+   * Reemplazantes del titular que traen código de empleado: los que cargó en sus solicitudes
+   * (VAC_REEMPLAZANTES), los asignados (EMP_REEMPLAZOS) y los recomendados por RRHH. Una
+   * fuente que falla no frena a las otras.
+   */
+  private async reemplazantesConCodigo(ids: number[], empId: string) {
+    type Conocido = { empId: string; nombre: string };
+    const leer = async (consulta: () => Promise<{ empId: unknown; nombre: unknown }[]>): Promise<Conocido[]> => {
+      try {
+        return (await consulta())
+          .map((c) => ({ empId: String(c.empId ?? '').trim(), nombre: String(c.nombre ?? '').trim() }))
+          .filter((c) => c.empId !== '');
+      } catch {
+        return [];
+      }
+    };
+    const [deLasSolicitudes, asignados, recomendados] = await Promise.all([
+      leer(async () => (await this.query(
+        `SELECT "EMP_ID", "NOMBRE" FROM "MINOILDES"."VAC_REEMPLAZANTES"
+         WHERE "ID_SOLICITUD" IN (${ids.map(() => '?').join(', ')})`,
+        ids, 'VAC_REEMPLAZANTES')).map((r) => ({ empId: r.EMP_ID, nombre: r.NOMBRE }))),
+      leer(async () => (await this.reemplazanteVacation(empId)).data
+        .map((r: Row) => ({ empId: r.emp_id, nombre: r.nombre }))),
+      leer(async () => (await this.recomendarReemplazante(empId)).reemplazantes
+        .map((r) => ({ empId: r.REEMPLAZANTE_EMP_ID ?? r.emp_id, nombre: r.REEMPLAZANTE_NOMBRE ?? r.nombre }))),
+    ]);
+    return { deLasSolicitudes, todos: [...deLasSolicitudes, ...asignados, ...recomendados] };
+  }
+
+  /** Fechas de la solicitud (ISO, ordenadas), cuáles ya pasaron y las filas con su turno. */
   private async fechasDeSolicitud(idSolicitud: number) {
     const detalle = await this.query(
-      'SELECT "FECHA" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?',
+      'SELECT "FECHA", "TURNO" FROM "MINOILDES"."VAC_DETALLE_FECHAS" WHERE "ID_SOLICITUD" = ?',
       [idSolicitud], 'VAC_DETALLE_FECHAS');
 
     const fechas = detalle
@@ -413,7 +694,7 @@ export class VacacionesService {
       .sort();
 
     const hoy = hoyLaPaz();
-    return { fechas, vencidas: fechas.filter((f) => f < hoy) };
+    return { fechas, vencidas: fechas.filter((f) => f < hoy), filas: detalle };
   }
 
   /**

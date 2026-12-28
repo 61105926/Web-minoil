@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+import { readFileSync } from 'fs';
 import { jsPDF } from 'jspdf';
-import { toIsoDate } from './vacaciones.service';
+import { join } from 'path';
+import { toIsoDate } from './fechas';
 
 export interface SolicitudVacacion {
   Codigo: string;
@@ -53,6 +55,52 @@ function tipoLabel(s: SolicitudVacacion, d: SolicitudVacacion['detalle'][number]
   const tipo = d.Tipo?.trim() || s.Tipo?.trim() || 'Vacación';
   const turno = d.Turno?.trim().toUpperCase();
   return turno === 'MAÑANA' || turno === 'TARDE' ? `${tipo} (${capitalize(turno)})` : tipo;
+}
+
+/** El logo del formulario. Está en backend/assets; en la imagen, junto a dist. */
+export const vacacionLogo = (): Buffer => readFileSync(join(__dirname, '..', '..', 'assets', 'vacacion-logo.png'));
+
+/** Medio día para MAÑANA y TARDE, como en VacacionesService.diasPorTurno. */
+const MEDIO_DIA = new Set(['MAÑANA', 'TARDE']);
+const DIA_MS = 86_400_000;
+
+/**
+ * El detalle de la boleta a partir de los días de la solicitud (VAC_DETALLE_FECHAS), como
+ * lo armaba el bot: los días seguidos con el mismo turno van en una sola fila, y medio día
+ * cuenta 0,5. PROGRAMADA, o sin tipo, se imprime "Vacación"; los otros tipos, tal cual.
+ */
+export function detalleDesdeFechas(
+  dias: { fecha: unknown; turno?: unknown }[],
+  tipo?: string | null,
+): SolicitudVacacion['detalle'] {
+  const t = String(tipo ?? '').trim();
+  const tipoFila = !t || t.toUpperCase() === 'PROGRAMADA' ? 'Vacación' : t;
+
+  // Una fila por fecha: si la base trajera la misma fecha dos veces, vale la primera.
+  const turnos = new Map<string, string>();
+  for (const d of dias) {
+    const fecha = toIsoDate(d.fecha);
+    if (!fecha || turnos.has(fecha)) continue;
+    const turno = String(d.turno ?? '').trim().toUpperCase();
+    turnos.set(fecha, MEDIO_DIA.has(turno) ? turno : 'COMPLETO');
+  }
+
+  const filas: SolicitudVacacion['detalle'] = [];
+  let previa = '';
+  for (const fecha of [...turnos.keys()].sort()) {
+    const turno = turnos.get(fecha) as string;
+    const valor = turno === 'COMPLETO' ? 1 : 0.5;
+    const ultima = filas[filas.length - 1];
+    const seguida = previa !== '' && Date.parse(`${fecha}T12:00:00Z`) - Date.parse(`${previa}T12:00:00Z`) === DIA_MS;
+    if (ultima && seguida && (ultima.Turno ?? 'COMPLETO') === turno) {
+      ultima.Hasta = fecha;
+      ultima.Dias += valor;
+    } else {
+      filas.push({ Desde: fecha, Hasta: fecha, Dias: valor, Tipo: tipoFila, Turno: turno === 'COMPLETO' ? null : turno });
+    }
+    previa = fecha;
+  }
+  return filas;
 }
 
 export function pdfFileName(solicitud: SolicitudVacacion): string {

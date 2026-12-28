@@ -1,8 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 require('reflect-metadata');
-const { VacacionesService, toIsoDate, leerComment, escribirComment } = require('../dist/vacaciones/vacaciones.service');
-const { parseSolicitud, renderVacacionPdf } = require('../dist/vacaciones/vacacion-pdf');
+const {
+  VacacionesService, toIsoDate, leerComment, escribirComment, confirmarReemplazos,
+} = require('../dist/vacaciones/vacaciones.service');
+const { parseSolicitud, renderVacacionPdf, detalleDesdeFechas } = require('../dist/vacaciones/vacacion-pdf');
 
 const status = code => error => error.getStatus() === code;
 const noDb = { query: () => { throw new Error('No debe consultar'); } };
@@ -309,4 +311,192 @@ test('PDF de solicitud: valida y genera un PDF', () => {
   });
   const pdf = renderVacacionPdf(solicitud);
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+});
+
+test('boleta: el detalle junta los días seguidos con el mismo turno', () => {
+  assert.deepEqual(detalleDesdeFechas([
+    { fecha: '2099-03-12', turno: 'TARDE' },
+    { fecha: '2099-03-10', turno: 'COMPLETO' },
+    { fecha: '11-03-2099', turno: null },
+    { fecha: '2099-03-13', turno: 'tarde' },
+    { fecha: '2099-03-16', turno: 'COMPLETO' },
+    { fecha: '2099-03-16', turno: 'TARDE' }, // repetida: vale la primera
+    { fecha: 'no es fecha', turno: 'COMPLETO' },
+  ], 'PROGRAMADA'), [
+    { Desde: '2099-03-10', Hasta: '2099-03-11', Dias: 2, Tipo: 'Vacación', Turno: null },
+    { Desde: '2099-03-12', Hasta: '2099-03-13', Dias: 1, Tipo: 'Vacación', Turno: 'TARDE' },
+    { Desde: '2099-03-16', Hasta: '2099-03-16', Dias: 1, Tipo: 'Vacación', Turno: null },
+  ]);
+  assert.equal(detalleDesdeFechas([{ fecha: '2099-03-10', turno: 'MAÑANA' }], 'SOLICITADA')[0].Tipo, 'SOLICITADA');
+  assert.equal(detalleDesdeFechas([{ fecha: '2099-03-10', turno: 'MAÑANA' }], null)[0].Dias, 0.5);
+  assert.deepEqual(detalleDesdeFechas([], 'PROGRAMADA'), []);
+});
+
+test('reemplazos: solo códigos confirmados; el número de orden se traduce por el nombre', () => {
+  const conocidos = [{ empId: '31', nombre: 'Luis Rojas' }, { empId: '32', nombre: 'Eva Diaz' }];
+  const porOrden = [{ id: 1, name: 'Luis Rojas' }, { id: 2, name: 'Eva  Díaz' }, { id: 3, name: 'Otra Persona' }];
+  assert.deepEqual(confirmarReemplazos(['31'], conocidos, porOrden), ['31']);
+  assert.deepEqual(confirmarReemplazos(['2'], conocidos, porOrden), ['32']);
+  assert.deepEqual(confirmarReemplazos(['3', '999'], conocidos, porOrden), []);
+  // Dos conocidos con el mismo nombre: no se adivina.
+  assert.deepEqual(confirmarReemplazos(['1'], [...conocidos, { empId: '40', nombre: 'LUIS ROJAS' }], porOrden), []);
+  // Elegido dos veces (por código y por orden): un solo aviso.
+  assert.deepEqual(confirmarReemplazos(['31', '1'], conocidos, porOrden), ['31']);
+});
+
+/**
+ * HANA falsa para aprobar o rechazar solicitudes de la persona 5 (datos ficticios). Por
+ * defecto, la 7: dos días completos y una tarde. Tiene dos reemplazantes asignados (31 y 32).
+ */
+function hanaDeAprobacion({
+  empleado = true,
+  registrados = [{ EMP_ID: 31, NOMBRE: 'Luis Rojas' }],
+  solicitudes = { 7: [['2099-03-10', 'COMPLETO'], ['2099-03-11', 'COMPLETO'], ['2099-03-12', 'TARDE']] },
+} = {}) {
+  const consultas = [];
+  const db = {
+    query: async (sql, params) => {
+      consultas.push(sql);
+      const dias = solicitudes[params?.[0]];
+      if (sql.includes('VAC_ACTUALIZAR_ESTADO')) return 1;
+      if (sql.includes('VAC_DETALLE_FECHAS')) return (dias ?? []).map(([FECHA, TURNO]) => ({ FECHA, TURNO }));
+      if (sql.includes('"FECHA_SOLICITUD" FROM')) {
+        const total = (dias ?? []).reduce((t, [, turno]) => t + VacacionesService.diasPorTurno(turno), 0);
+        return dias ? [{ EMP_ID: 5, TIPO: 'PROGRAMADA', TOTAL_DIAS: total, FECHA_SOLICITUD: '2099-01-02' }] : [];
+      }
+      if (sql.includes('"ESTADO" FROM')) return [{ ESTADO: 'PROCESO' }];
+      if (sql.includes('EMP_INFO_BASICO')) return empleado ? [{
+        EmpleadoID: 5, EmpleadoNombre: 'Ana Pérez', EmpleadoCargo: 'Analista', Departamento: 'TI',
+        FechaIngreso: '2020-01-15', ReemplazosNombres: 'Luis Rojas, Eva Díaz', ReemplazosCargos: 'Dev, QA',
+        ReemplazosPhones: '7, 8', ReemplazosTipo: 'T, P',
+      }] : [];
+      if (sql.includes('VAC_REEMPLAZANTES')) return registrados;
+      if (sql.includes('EMP_REEMPLAZOS')) return [{
+        REEMPLAZOS_NOMBRES: 'Luis Rojas,Eva Diaz', REEMPLAZOS_EMPIDS: '31,32', REEMPLAZOS_CARGOS: 'Dev,QA',
+        REEMPLAZOS_PHONES: '7,8', REEMPLAZOS_TIPO: 'T,P',
+      }];
+      if (sql.includes('RecomendarReemplazante')) return [];
+      throw new Error(`Consulta inesperada: ${sql}`);
+    },
+  };
+  return { db, consultas };
+}
+
+/** Lo que se le pasa al servicio de notificaciones, sin publicar nada. */
+function avisosFalsos() {
+  const resueltas = [];
+  const reemplazos = [];
+  return {
+    resueltas,
+    reemplazos,
+    solicitudResuelta: async (d) => { resueltas.push(d); },
+    reemplazo: async (d) => { reemplazos.push(d); return 'publicado'; },
+  };
+}
+
+test('aprobar: el aviso lleva la boleta en PDF y avisa a los reemplazantes confirmados', async () => {
+  const { db } = hanaDeAprobacion();
+  const avisos = avisosFalsos();
+  const service = new VacacionesService(db, avisos);
+  // "2" es el número de orden de Eva en EMP_INFO_BASICO; "999" no es nadie conocido.
+  await service.actualizarEstado({
+    id_solicitud: 7, estado: 'APROBADO', comentario: 'Buen viaje', REEMPLAZOS_EMPIDS: ['31', '2', '999'],
+  });
+  assert.equal(avisos.resueltas.length, 0, 'el aviso espera unos segundos para juntarse con otros');
+  await service.avisarPendientes();
+
+  assert.equal(avisos.resueltas.length, 1);
+  const [aviso] = avisos.resueltas;
+  assert.equal(aviso.tipo, 'rrhh.vacaciones.aprobada');
+  assert.equal(aviso.empId, '5');
+  assert.equal(aviso.solicitudId, 7);
+  assert.equal(aviso.clave, '7');
+  assert.deepEqual(aviso.fechas, ['2099-03-10', '2099-03-11', '2099-03-12']);
+  assert.equal(aviso.dias, 2.5);
+  assert.equal(aviso.comentario, 'Buen viaje');
+  assert.ok(!('turnos' in aviso) && !('fechaSolicitud' in aviso), 'los datos de la boleta no van en el evento');
+  assert.equal(aviso.boleta.nombre, 'Boleta_Vacacion_7.pdf');
+  assert.equal(aviso.boleta.pdf.subarray(0, 5).toString(), '%PDF-');
+  const texto = aviso.boleta.pdf.toString('latin1');
+  for (const dato of ['Autorizado', 'Buen viaje', 'Analista']) assert.ok(texto.includes(dato), `la boleta dice ${dato}`);
+
+  assert.deepEqual(avisos.reemplazos.map((r) => r.empId).sort(), ['31', '32']);
+  for (const r of avisos.reemplazos) {
+    assert.deepEqual({ ...r, empId: undefined }, {
+      empId: undefined, solicitudId: 7, clave: '7', titular: 'Ana Pérez',
+      fechas: ['2099-03-10', '2099-03-11', '2099-03-12'], dias: 2.5,
+    });
+  }
+});
+
+test('aprobar varias de la misma persona a la vez: un solo aviso, una boleta con todos los días', async () => {
+  const { db } = hanaDeAprobacion({
+    solicitudes: { 9: [['2099-03-12', 'TARDE']], 7: [['2099-03-10', 'COMPLETO']], 8: [['2099-03-11', 'COMPLETO']] },
+  });
+  const avisos = avisosFalsos();
+  const service = new VacacionesService(db, avisos);
+  // Así aprueba el panel una programada: una solicitud por día, todas juntas.
+  await Promise.all([9, 7, 8, 7].map((id) => service.actualizarEstado({
+    id_solicitud: id, estado: 'APROBADO', comentario: '', REEMPLAZOS_EMPIDS: ['31'],
+  })));
+  await service.avisarPendientes();
+
+  assert.equal(avisos.resueltas.length, 1);
+  const [aviso] = avisos.resueltas;
+  assert.equal(aviso.solicitudId, 7);
+  assert.match(aviso.clave, /^7\+2:[0-9a-f]{16}$/);
+  assert.deepEqual(aviso.fechas, ['2099-03-10', '2099-03-11', '2099-03-12']);
+  assert.equal(aviso.dias, 2.5);
+  assert.equal(aviso.boleta.nombre, 'Boleta_Vacacion_7.pdf');
+  // Los dos días completos seguidos van en una fila, y la tarde en otra.
+  const texto = aviso.boleta.pdf.toString('latin1');
+  assert.ok(texto.includes('2.00') && texto.includes('0.50'));
+  assert.deepEqual(avisos.reemplazos.map((r) => [r.empId, r.clave]), [['31', aviso.clave]]);
+
+  // Otra aprobación después, aparte: es otro aviso, con su propia clave.
+  await service.actualizarEstado({ id_solicitud: 9, estado: 'APROBADO' });
+  await service.avisarPendientes();
+  assert.equal(avisos.resueltas.length, 2);
+  assert.equal(avisos.resueltas[1].clave, '9');
+});
+
+test('aprobar con "No tiene reemplazo" no avisa a nadie; sin elegir, a los de la solicitud', async () => {
+  const sinReemplazo = avisosFalsos();
+  const uno = new VacacionesService(hanaDeAprobacion().db, sinReemplazo);
+  await uno.actualizarEstado({ id_solicitud: 7, estado: 'APROBADO', SIN_REEMPLAZO: true });
+  await uno.avisarPendientes();
+  assert.equal(sinReemplazo.resueltas.length, 1);
+  assert.deepEqual(sinReemplazo.reemplazos, []);
+
+  const sinElegir = avisosFalsos();
+  const otro = new VacacionesService(hanaDeAprobacion().db, sinElegir);
+  await otro.actualizarEstado({ id_solicitud: 7, estado: 'APROBADO' });
+  await otro.avisarPendientes();
+  assert.deepEqual(sinElegir.reemplazos.map((r) => r.empId), ['31']);
+});
+
+test('aprobar sin los datos del empleado: el aviso sale igual, sin boleta ni reemplazos', async () => {
+  const avisos = avisosFalsos();
+  const service = new VacacionesService(hanaDeAprobacion({ empleado: false }).db, avisos);
+  await service.actualizarEstado({ id_solicitud: 7, estado: 'APROBADO', REEMPLAZOS_EMPIDS: ['31'] });
+  await service.avisarPendientes();
+  assert.equal(avisos.resueltas.length, 1);
+  assert.equal(avisos.resueltas[0].boleta, null);
+  assert.deepEqual(avisos.reemplazos, []);
+});
+
+test('rechazar no arma boleta ni avisa a reemplazantes', async () => {
+  const { db, consultas } = hanaDeAprobacion();
+  const avisos = avisosFalsos();
+  const service = new VacacionesService(db, avisos);
+  await service.actualizarEstado({
+    id_solicitud: 7, estado: 'RECHAZADO', comentario: 'No hay cobertura', REEMPLAZOS_EMPIDS: ['31'],
+  });
+  await service.avisarPendientes();
+  assert.equal(avisos.resueltas.length, 1);
+  assert.equal(avisos.resueltas[0].tipo, 'rrhh.vacaciones.rechazada');
+  assert.equal(avisos.resueltas[0].comentario, 'No hay cobertura');
+  assert.equal(avisos.resueltas[0].boleta, undefined);
+  assert.deepEqual(avisos.reemplazos, []);
+  assert.ok(!consultas.some((sql) => sql.includes('EMP_INFO_BASICO')));
 });

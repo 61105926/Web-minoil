@@ -14,7 +14,8 @@ export type TipoEvento =
   | 'rrhh.vacaciones.rechazada'
   | 'rrhh.vacaciones.dias_rechazados'
   | 'rrhh.vacaciones.recordatorio'
-  | 'rrhh.vacaciones.sin_aprobar';
+  | 'rrhh.vacaciones.sin_aprobar'
+  | 'rrhh.vacaciones.reemplazo';
 
 /**
  * A quién se refiere el evento.
@@ -61,6 +62,31 @@ export interface DatosRecordatorio {
   dias: number;
 }
 
+/**
+ * Datos de rrhh.vacaciones.reemplazo: a quien queda como reemplazo, de quién y cuándo. Lo
+ * recibe el reemplazante, no el titular.
+ */
+export interface DatosReemplazo {
+  solicitudId: number;
+  /** Nombre del titular de la vacación, como está en SAP. */
+  titular: string;
+  /** ISO AAAA-MM-DD, ordenadas. */
+  fechas: string[];
+  /** Admite medios días (0,5). */
+  dias: number;
+}
+
+/**
+ * Un archivo que viaja con el evento. El Hub acepta uno, solo PDF y hasta 5 MB, y solo en
+ * los eventos que lo declaran (rrhh.vacaciones.aprobada, la boleta).
+ */
+export interface Adjunto {
+  fileName: string;
+  contentType: 'application/pdf';
+  /** El archivo en base64, sin el prefijo data:. */
+  content: string;
+}
+
 /** Una persona para POST /v1/directory/sync. Un contacto vacío se omite: el Hub conserva el que tenía. */
 export interface PersonaDirectorio {
   ci: string;
@@ -85,9 +111,13 @@ export interface ResumenDirectorio {
   problems: { ci: string; code: string; message: string }[];
 }
 
+export type DatosEvento = DatosSolicitud | DatosDiasRechazados | DatosRecordatorio | DatosReemplazo;
+
 export interface SobreEvento {
   type: TipoEvento;
   version: number;
   subject: Subject;
-  data: DatosSolicitud | DatosDiasRechazados | DatosRecordatorio;
+  data: DatosEvento;
+  /** Se omite si no hay archivo: el Hub rechaza una lista vacía. */
+  attachments?: Adjunto[];
 }

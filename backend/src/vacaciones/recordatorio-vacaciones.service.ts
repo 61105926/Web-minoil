@@ -4,7 +4,6 @@ import { VacacionesService } from './vacaciones.service';
 
 /** Bolivia no cambia la hora en el año: La Paz está siempre en UTC−4. */
 const LA_PAZ_MS = -4 * 3_600_000;
-const HORA_POR_DEFECTO = '09:00';
 /**
  * Pasada esta hora ya no se publica. El Hub retiene lo informativo de 21:00 a 07:00:
  * publicado más tarde, el aviso de "mañana empiezan" llegaría el mismo día de la vacación.
@@ -32,9 +31,12 @@ export function enLaPaz(iso: string, hhmm: string): number {
 
 /**
  * Recordatorio del día anterior: todos los días, a la hora de VACACIONES_RECORDATORIO_HORA
- * (09:00 de La Paz por defecto), le avisa al Hub cada vacación que empieza mañana. Si está
- * aprobada, el recordatorio; si todavía no, que la persona coordine con su supervisor (la
- * jefatura aún puede aprobarla el primer día, después ya no).
+ * (de La Paz), le avisa al Hub cada vacación que empieza mañana. Si está aprobada, el
+ * recordatorio; si todavía no, que la persona coordine con su supervisor (la jefatura aún
+ * puede aprobarla el primer día, después ya no).
+ *
+ * Apagado si no se configura una hora: RRHH pidió que no salgan avisos día a día, solo la
+ * boleta al aprobar.
  *
  * Acá no se elige canal ni se redacta nada. El Hub lo manda por correo, y por WhatsApp
  * (al LID) solo a quien no tiene correo.
@@ -65,7 +67,7 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
   onModuleInit(): void {
     this.hora = this.leerHora();
     if (!this.hora) {
-      this.log.log('Recordatorio de vacaciones apagado (VACACIONES_RECORDATORIO_HORA=off).');
+      this.log.log('Recordatorio de vacaciones apagado (VACACIONES_RECORDATORIO_HORA sin una hora).');
       return;
     }
     if (!this.notificaciones.configurado) {
@@ -94,14 +96,13 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
     if (this.reintento) clearTimeout(this.reintento);
   }
 
-  /** HH:MM entre 07:00 y 20:00; vacío es 09:00 y "off" lo apaga. */
+  /** HH:MM entre 07:00 y 20:00 lo prende; vacío, "off" o cualquier otra cosa lo deja apagado. */
   private leerHora(): string | null {
     const v = (process.env.VACACIONES_RECORDATORIO_HORA ?? '').trim();
-    if (!v) return HORA_POR_DEFECTO;
-    if (v.toLowerCase() === 'off') return null;
+    if (!v || v.toLowerCase() === 'off') return null;
     if (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) && v >= '07:00' && v < CORTE) return v;
-    this.log.warn(`VACACIONES_RECORDATORIO_HORA="${v}" no es una hora entre 07:00 y ${CORTE}: se usa ${HORA_POR_DEFECTO}.`);
-    return HORA_POR_DEFECTO;
+    this.log.warn(`VACACIONES_RECORDATORIO_HORA="${v}" no es una hora entre 07:00 y ${CORTE}: el recordatorio queda apagado.`);
+    return null;
   }
 
   private programar(): void {

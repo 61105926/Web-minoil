@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DirectorioSapService } from './directorio-sap.service';
 import type {
-  DatosDiasRechazados, DatosRecordatorio, DatosSolicitud, PersonaDirectorio, ResumenDirectorio, SobreEvento, TipoEvento,
+  Adjunto, DatosDiasRechazados, DatosEvento, DatosRecordatorio, DatosReemplazo, DatosSolicitud, PersonaDirectorio,
+  ResumenDirectorio, SobreEvento, TipoEvento,
 } from './notificaciones.types';
 
 /**
@@ -20,6 +21,8 @@ export type ResultadoDirectorio =
 
 /** Un lote de 200 tarda más que un aviso, y nadie lo espera mirando la pantalla. */
 const TIMEOUT_DIRECTORIO_MS = 60_000;
+/** Un aviso con la boleta pesa más que uno de texto: se le da más margen. */
+const TIMEOUT_CON_ADJUNTO_MS = 10_000;
 
 /**
  * Publica los hechos de vacaciones en el Notification Hub (proyecto `notifications`).
@@ -62,7 +65,10 @@ export class NotificacionesService {
     return Number.isFinite(v) && v > 0 ? v : 4000;
   }
 
-  /** Aprobada o rechazada: la solicitud entera. */
+  /**
+   * Aprobada o rechazada: la solicitud entera. La aprobada lleva la boleta en PDF si se
+   * pudo armar; si no, el aviso sale igual, sin el archivo.
+   */
   async solicitudResuelta(datos: {
     tipo: Extract<TipoEvento, 'rrhh.vacaciones.aprobada' | 'rrhh.vacaciones.rechazada'>;
     empId: string | number;
@@ -71,6 +77,9 @@ export class NotificacionesService {
     dias: number;
     tipoSolicitud?: string | null;
     comentario?: string | null;
+    boleta?: { nombre: string; pdf: Buffer } | null;
+    /** Para la clave de idempotencia; por defecto la solicitud. Un grupo trae la suya. */
+    clave?: string;
   }): Promise<void> {
     const data: DatosSolicitud = {
       solicitudId: datos.solicitudId,
@@ -79,7 +88,35 @@ export class NotificacionesService {
       ...this.tipoSolicitud(datos.tipoSolicitud),
       ...this.comentario(datos.comentario),
     };
-    await this.publicar(datos.tipo, datos.empId, data, `${datos.solicitudId}`);
+    // Solo la aprobada admite archivo: el Hub rechaza con 422 un adjunto en la rechazada.
+    const adjuntos: Adjunto[] = datos.tipo === 'rrhh.vacaciones.aprobada' && datos.boleta
+      ? [{ fileName: datos.boleta.nombre, contentType: 'application/pdf', content: datos.boleta.pdf.toString('base64') }]
+      : [];
+    await this.publicar(datos.tipo, datos.empId, data, datos.clave ?? `${datos.solicitudId}`, adjuntos);
+  }
+
+  /**
+   * Le avisa a un reemplazante que quedó cubriendo la vacación aprobada de otra persona.
+   * El evento es de él: `empId` es el del reemplazante, no el del titular.
+   */
+  async reemplazo(datos: {
+    empId: string | number;
+    solicitudId: number;
+    titular: string;
+    fechas: string[];
+    dias: number;
+    /** La del aviso de aprobada que lo originó; por defecto la solicitud. */
+    clave?: string;
+  }): Promise<ResultadoPublicacion> {
+    const data: DatosReemplazo = {
+      solicitudId: datos.solicitudId,
+      titular: datos.titular.trim().slice(0, 200),
+      fechas: datos.fechas,
+      dias: datos.dias,
+    };
+    // Una por aprobación y reemplazante: aprobar dos veces no le repite el aviso.
+    return this.publicar('rrhh.vacaciones.reemplazo', datos.empId, data,
+      `${datos.clave ?? datos.solicitudId}:${datos.empId}`);
   }
 
   /** Rechazo parcial: le sacaron algunos días a una vacación ya aprobada. */
@@ -167,8 +204,9 @@ export class NotificacionesService {
   private async publicar(
     type: TipoEvento,
     empId: string | number,
-    data: DatosSolicitud | DatosDiasRechazados | DatosRecordatorio,
+    data: DatosEvento,
     sufijoClave: string,
+    adjuntos: Adjunto[] = [],
   ): Promise<ResultadoPublicacion> {
     if (!this.baseUrl) {
       if (!this.yaAvisoSinConfigurar) {
@@ -178,6 +216,7 @@ export class NotificacionesService {
       return 'sin_configurar';
     }
 
+    const timeoutMs = adjuntos.length ? Math.max(this.timeoutMs, TIMEOUT_CON_ADJUNTO_MS) : this.timeoutMs;
     try {
       const ci = await this.directorio.ciDe(empId);
 
@@ -186,6 +225,7 @@ export class NotificacionesService {
         version: 1,
         subject: { source: 'rrhh', id: String(empId), ...(ci ? { ci } : {}) },
         data,
+        ...(adjuntos.length ? { attachments: adjuntos } : {}),
       };
 
       const apiKey = (process.env.NOTIFY_API_KEY ?? '').trim();
@@ -198,7 +238,7 @@ export class NotificacionesService {
           'idempotency-key': `rrhh-vacaciones:${type}:${sufijoClave}`,
         },
         body: JSON.stringify(sobre),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (!res.ok) {
@@ -210,11 +250,12 @@ export class NotificacionesService {
         return res.status === 408 || res.status === 429 || res.status >= 500 ? 'reintentar' : 'rechazado';
       }
 
-      this.log.log(`${type} solicitud ${data.solicitudId} publicada (emp ${empId}${ci ? `, ci ${ci}` : ', sin ci'})`);
+      const conBoleta = adjuntos.length ? ', con la boleta' : '';
+      this.log.log(`${type} solicitud ${data.solicitudId} publicada (emp ${empId}${ci ? `, ci ${ci}` : ', sin ci'}${conBoleta})`);
       return 'publicado';
     } catch (e) {
       const msg = (e as Error)?.name === 'TimeoutError'
-        ? `el Hub no respondió en ${this.timeoutMs} ms`
+        ? `el Hub no respondió en ${timeoutMs} ms`
         : (e as Error)?.message ?? String(e);
       this.log.warn(`${type} solicitud ${data.solicitudId} no se pudo publicar: ${msg}`);
       return 'reintentar';

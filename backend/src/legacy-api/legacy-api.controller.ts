@@ -5,7 +5,7 @@ import { join } from 'path';
 import { renderBoletaPdf } from '../boletas/boleta-pdf';
 import { BoletasService } from '../boletas/boletas.service';
 import { SurveyService } from '../survey/survey.service';
-import { parseSolicitud, pdfFileName, renderVacacionPdf } from '../vacaciones/vacacion-pdf';
+import { parseSolicitud, pdfFileName, renderVacacionPdf, vacacionLogo } from '../vacaciones/vacacion-pdf';
 import { VacacionesService } from '../vacaciones/vacaciones.service';
 import { LegacyApiService } from './legacy-api.service';
 
@@ -44,7 +44,6 @@ export function detalleFromQuery(url: string): Input[] | undefined {
 
 const asset = (name: string) => readFileSync(join(__dirname, '..', '..', 'assets', name));
 const logo = () => asset('boleta-logo.png');
-const vacacionLogo = () => asset('vacacion-logo.png');
 
 function pdfFile(pdf: Buffer, fileName: string) {
   return new StreamableFile(pdf, { type: 'application/pdf', disposition: `inline; filename="${fileName}"`, length: pdf.length });
