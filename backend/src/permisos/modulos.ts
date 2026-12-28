@@ -3,9 +3,9 @@
  * `niveles` va de menor a mayor: si un usuario tiene dos niveles del mismo módulo (cargo y excepción), gana el mayor.
  */
 export const MODULOS = [
-  { id: 'relevamiento-impostor', nombre: 'Relevamiento de Impostor', niveles: ['ver'] },
+  { id: 'relevamiento-impostor', nombre: 'Relevamiento de impostor', niveles: ['ver'] },
   { id: 'reemplazo-cerveza', nombre: 'Reemplazo de cerveza', niveles: ['ver'] },
-  { id: 'programacion-relevamiento', nombre: 'Programación Relevamiento', niveles: ['ver'] },
+  { id: 'programacion-relevamiento', nombre: 'Programación de relevamiento', niveles: ['ver'] },
   { id: 'materiales', nombre: 'Materiales POP', niveles: ['ver'] },
   { id: 'distribuidores', nombre: 'Distribuidores', niveles: ['ver'] },
   { id: 'control-vehiculo', nombre: 'Control de vehículo', niveles: ['registrar', 'todos'] },

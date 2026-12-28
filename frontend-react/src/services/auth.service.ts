@@ -58,6 +58,38 @@ function leerPayload(token: string): Record<string, any> | null {
     }
 }
 
+/** La persona con sesión, como la muestran el menú y los informes. */
+export interface UsuarioSesion {
+    id?: string;
+    /** Usuario de Keycloak: el código AD o, si no tiene, la CI. */
+    username?: string;
+    fullName?: string;
+    /** Nombre de pila y apellido por separado: con ellos salen las iniciales. */
+    nombre?: string;
+    apellido?: string;
+    email?: string;
+    cargo?: string;
+    roles: string[];
+}
+
+const texto = (valor: unknown) => String(valor ?? "").trim() || undefined;
+
+/** Lo mismo que lee el backend del token (jwt.strategy.ts): nombre y apellido, cargo y roles. */
+function usuarioDelToken(payload: Record<string, any>): UsuarioSesion {
+    const nombre = texto(payload.given_name);
+    const apellido = texto(payload.family_name);
+    return {
+        id: payload.sub,
+        username: texto(payload.preferred_username),
+        fullName: [nombre, apellido].filter(Boolean).join(" ") || texto(payload.name),
+        nombre,
+        apellido,
+        email: texto(payload.email),
+        cargo: texto(payload.cargo),
+        roles: payload.realm_access?.roles ?? [],
+    };
+}
+
 class AuthService {
     /** Redirige a Keycloak (login + password reset nativo) */
     async startLogin(): Promise<void> {
@@ -106,15 +138,7 @@ class AuthService {
 
         localStorage.setItem("token", access_token);
         if (refresh_token) localStorage.setItem("refresh_token", refresh_token);
-        localStorage.setItem(
-            "user",
-            JSON.stringify({
-                id: payload.sub,
-                username: payload.preferred_username,
-                email: payload.email,
-                roles: payload.realm_access?.roles ?? [],
-            }),
-        );
+        localStorage.setItem("user", JSON.stringify(usuarioDelToken(payload)));
 
         sessionStorage.removeItem("pkce_verifier");
         sessionStorage.removeItem("pkce_state");
@@ -133,9 +157,20 @@ class AuthService {
     getToken(): string | null {
         return localStorage.getItem("token");
     }
-    getUser() {
-        const u = localStorage.getItem("user");
-        return u ? JSON.parse(u) : null;
+    /**
+     * Sale del token vigente, no de lo guardado al entrar: así un cambio de nombre o de cargo en Keycloak
+     * se ve al renovar el token, y las sesiones abiertas antes de guardar el nombre también lo muestran.
+     */
+    getUser(): UsuarioSesion | null {
+        const token = this.getToken();
+        const payload = token ? leerPayload(token) : null;
+        if (payload) return usuarioDelToken(payload);
+        try {
+            const u = localStorage.getItem("user");
+            return u ? JSON.parse(u) : null;
+        } catch {
+            return null;
+        }
     }
     isAuthenticated(): boolean {
         return !!this.getToken();

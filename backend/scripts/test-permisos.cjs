@@ -224,7 +224,7 @@ test('APIs de los módulos: la web pide el módulo; lo de la app móvil no se to
   // Modo inicial: el chofer no tiene Impostor ni Reemplazo, así que /salas le da 403; ventas sí entra.
   const chofer = await get('/salas', CHOFER);
   assert.equal(chofer.status, 403);
-  assert.match((await chofer.json()).message, /No tienes acceso a Relevamiento de Impostor ni a Reemplazo de cerveza/);
+  assert.match((await chofer.json()).message, /No tienes acceso a Relevamiento de impostor ni a Reemplazo de cerveza/);
   assert.equal((await get('/salas', VENTAS)).status, 200);
   assert.equal((await get('/salas', 'token-malo')).status, 401);
 

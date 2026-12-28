@@ -117,8 +117,8 @@ export default function Materiales() {
     return (
         <PageContainer>
             <PageHeader
-                title="Material POP / Suministros"
-                description="Gestión de modelos POP."
+                title="Materiales POP"
+                description="Modelos de material POP y suministros."
                 actions={
                     <Button iconLeading={Plus} onPress={abrirNuevo}>
                         Nuevo POP

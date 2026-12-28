@@ -3,7 +3,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Modulo, ModuloGuard } from '../permisos/modulo.guard';
 import { CategoriaRelevamientoService } from './categoria-relevamiento.service';
 
-// Web: pantalla Programación Relevamiento. La app móvil usa CategoriaRelevamientoMobileController, que no se toca.
+// Web: pantalla Programación de relevamiento. La app móvil usa CategoriaRelevamientoMobileController, que no se toca.
 @Controller('api/v1/categoria-relevamiento')
 @UseGuards(JwtAuthGuard, ModuloGuard)
 @Modulo('programacion-relevamiento')

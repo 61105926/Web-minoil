@@ -19,6 +19,10 @@ RUN npm ci
 
 # Copiar código del frontend y compilar
 COPY frontend-react/ .
+# Commit que se muestra como versión en el menú de cuenta. .git no entra en la imagen
+# (.dockerignore); Coolify lo pasa si está activado "Include Source Commit in Build".
+# Vacío, el menú muestra solo la fecha de compilación.
+ARG SOURCE_COMMIT=""
 # El frontend compila a ../backend/public según vite.config.ts
 RUN npm run build
 

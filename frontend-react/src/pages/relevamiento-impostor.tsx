@@ -385,7 +385,7 @@ export default function RelevamientoImpostor() {
     return (
         <PageContainer narrow className="pb-32">
             <PageHeader
-                title="Relevamiento de Impostor"
+                title="Relevamiento de impostor"
                 description={sala ? <span className="font-medium text-brand-secondary">{nombreDeSala(sala)}</span> : "Conteo de stock en sala y bodega"}
                 actions={
                     enProgreso && (

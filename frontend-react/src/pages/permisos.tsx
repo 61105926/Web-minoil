@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Briefcase01, Check, Database01, Eye, InfoCircle, Plus, SearchLg, Trash01, User01, UserPlus01, Users01 } from "@untitledui/icons";
-import { NAV_ITEMS } from "@/components/app/app-shell";
+import { NAV_GRUPOS, NAV_ITEMS } from "@/components/app/app-shell";
 import { EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
@@ -385,31 +385,46 @@ const VerComo = ({
                         </div>
                     ) : (
                         <>
-                            <ul className="flex flex-col gap-0.5 rounded-xl bg-primary p-2 shadow-xs ring-1 ring-secondary ring-inset">
-                                {menu.items.map(({ item, modulo, nivel, origen }) => (
-                                    <li key={modulo} className={cx("flex items-center gap-3 rounded-md px-3 py-2", modulo === menu.inicio && "bg-secondary")}>
-                                        <span aria-hidden="true" className="flex shrink-0">
-                                            <item.icon className="size-5 text-fg-quaternary" />
-                                        </span>
-                                        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-secondary">{item.label}</span>
-                                        {(matriz.modulos.find((m) => m.id === modulo)?.niveles.length ?? 0) > 1 && (
-                                            <Badge size="sm" type="pill-color" color="gray">
-                                                {NIVEL_TEXTO[nivel] ?? nivel}
-                                            </Badge>
-                                        )}
-                                        {origen === "excepcion" && (
-                                            <Badge size="sm" type="pill-color" color="brand">
-                                                Excepción
-                                            </Badge>
-                                        )}
-                                        {origen === "admin" && (
-                                            <Badge size="sm" type="pill-color" color="gray">
-                                                Admin del servidor
-                                            </Badge>
-                                        )}
-                                    </li>
-                                ))}
-                            </ul>
+                            {/* Por áreas, como el menú real: un área sin módulos para esta persona no aparece. */}
+                            <div className="flex flex-col gap-3 rounded-xl bg-primary p-2 shadow-xs ring-1 ring-secondary ring-inset">
+                                {NAV_GRUPOS.map((grupo) => {
+                                    const delGrupo = menu.items.filter(({ item }) => grupo.items.includes(item));
+                                    if (!delGrupo.length) return null;
+                                    return (
+                                        <div key={grupo.titulo} role="group" aria-label={grupo.titulo}>
+                                            <p className="px-3 pt-1 pb-1 text-xs font-bold text-quaternary uppercase">{grupo.titulo}</p>
+                                            <ul className="flex flex-col gap-0.5">
+                                                {delGrupo.map(({ item, modulo, nivel, origen }) => (
+                                                    <li
+                                                        key={modulo}
+                                                        className={cx("flex items-center gap-3 rounded-md px-3 py-2", modulo === menu.inicio && "bg-secondary")}
+                                                    >
+                                                        <span aria-hidden="true" className="flex shrink-0">
+                                                            <item.icon className="size-5 text-fg-quaternary" />
+                                                        </span>
+                                                        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-secondary">{item.label}</span>
+                                                        {(matriz.modulos.find((m) => m.id === modulo)?.niveles.length ?? 0) > 1 && (
+                                                            <Badge size="sm" type="pill-color" color="gray">
+                                                                {NIVEL_TEXTO[nivel] ?? nivel}
+                                                            </Badge>
+                                                        )}
+                                                        {origen === "excepcion" && (
+                                                            <Badge size="sm" type="pill-color" color="brand">
+                                                                Excepción
+                                                            </Badge>
+                                                        )}
+                                                        {origen === "admin" && (
+                                                            <Badge size="sm" type="pill-color" color="gray">
+                                                                Admin del servidor
+                                                            </Badge>
+                                                        )}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    );
+                                })}
+                            </div>
                             <p className="text-sm text-tertiary">
                                 {menu.inicio && (
                                     <>

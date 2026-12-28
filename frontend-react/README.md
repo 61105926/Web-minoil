@@ -32,7 +32,7 @@ src/
 │   │                      encabezado de página, avisos, confirmación, buscador, paginación,
 │   │                      campo de fecha, importación Excel, menú "⋯", esqueletos de carga,
 │   │                      barra segmentada
-│   ├── impostor/          Conteo de Relevamiento de Impostor
+│   ├── impostor/          Conteo de relevamiento de impostor
 │   ├── programacion/      Pestañas de Programación de relevamiento
 │   ├── distribuidores/    Clase que maneja el mapa de Mapbox
 │   ├── control-vehiculo/  Formulario del chofer (placa, km, combustible, foto) y visor de fotos
@@ -59,6 +59,19 @@ src/
 - Fechas en hora local (`today(getLocalTimeZone())`), nunca `toISOString()` para "hoy".
 - Archivos en kebab-case e imports de `react-aria-components` con prefijo `Aria*` (ver `CLAUDE.md`).
 - Modo oscuro: clase `dark-mode` en `<html>`, manejada por `ThemeProvider`.
+
+## Menú lateral
+
+- **Áreas:** los módulos van agrupados en `NAV_GRUPOS` (`src/components/app/app-shell.tsx`): Relevamiento,
+  Marketing, Logística y, al pie junto a la cuenta, Administración. Un área sin módulos para esa persona no se
+  muestra; con el menú minimizado, una línea separa las áreas. Un módulo nuevo se agrega en su área con el mismo
+  nombre que el título de su pantalla (y el mismo `nombre` en `backend/src/permisos/modulos.ts`).
+- **Cuenta:** nombre, iniciales y cargo salen del token de Keycloak (`given_name`, `family_name` y `cargo`, los
+  mismos que lee el backend). Un nombre que SAP guarda en mayúsculas se muestra como nombre propio. El menú de cuenta
+  muestra además el usuario (AD o CI), que es el que se usa en las excepciones de Permisos.
+- **Versión:** al pie del menú de cuenta, commit y fecha de compilación. En Docker no hay `.git`: el commit llega
+  por el build arg `SOURCE_COMMIT`, que Coolify pasa si está activado "Include Source Commit in Build"; sin eso
+  se ve solo la fecha. En `npm run dev` dice "Versión de desarrollo".
 
 ## Permisos (qué módulos ve cada cargo)
 
