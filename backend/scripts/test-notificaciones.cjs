@@ -89,3 +89,25 @@ test('recordatorio del día anterior: apagado si no hay una hora válida', (t) =
   assert.equal(arrancar('22:00'), null);
   assert.equal(arrancar('09:00'), '09:00');
 });
+
+test('recordatorio del día anterior: un aviso sin_aprobar por vacación, y el reintento no lo repite', async (t) => {
+  const envios = hubFalso(t);
+  const consultadas = [];
+  const vacaciones = {
+    sinAprobarQueEmpiezan: async (fecha) => {
+      consultadas.push(fecha);
+      return [{ solicitudId: 101, empId: '5', fechas: ['2099-03-10', '2099-03-11'], dias: 2 }];
+    },
+  };
+  const service = new RecordatorioVacacionesService(vacaciones, new NotificacionesService(directorio));
+  const ahora = Date.UTC(2099, 2, 9, 13, 0); // las 09:00 del 09/03/2099 en La Paz
+  assert.equal(await service.publicarLasDeManana(ahora), 0);
+  assert.equal(await service.publicarLasDeManana(ahora), 0);
+  assert.deepEqual(consultadas, ['2099-03-10', '2099-03-10']);
+  assert.equal(envios.length, 1);
+  const [envio] = envios;
+  assert.equal(envio.body.type, 'rrhh.vacaciones.sin_aprobar');
+  assert.equal(envio.headers['idempotency-key'], 'rrhh-vacaciones:rrhh.vacaciones.sin_aprobar:101:2099-03-10');
+  assert.deepEqual(envio.body.subject, { source: 'rrhh', id: '5', ci: '1234567' });
+  assert.deepEqual(envio.body.data, { solicitudId: 101, fechas: ['2099-03-10', '2099-03-11'], dias: 2 });
+});

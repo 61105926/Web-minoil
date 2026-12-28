@@ -6,7 +6,7 @@ import { createHash } from 'crypto';
 import { DatabaseService } from '../database/database.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import type { TipoEvento } from '../notificaciones/notificaciones.types';
-import { toIsoDate } from './fechas';
+import { sumarDias, toIsoDate } from './fechas';
 import { detalleDesdeFechas, renderVacacionPdf, type SolicitudVacacion, vacacionLogo } from './vacacion-pdf';
 
 /** Sigue saliendo de acá: lo importan otros módulos y las pruebas. */
@@ -47,6 +47,16 @@ const ESTADOS_QUE_APRUEBAN = ['APROBADO'];
  * entran en PROCESO; PRE-APROBADO y PREAPROBADO son de antes y siguen pendientes.
  */
 const ESTADOS_SIN_APROBAR = ['PROCESO', 'PENDIENTE', 'PRE-APROBADO', 'PREAPROBADO'];
+/**
+ * Aviso del día anterior: dos días sin aprobar de la misma persona van en el mismo aviso
+ * si entre uno y otro no pasan más de estos días.
+ */
+const SEPARACION_EN_UN_AVISO = 7;
+/** Y hasta cuántos días después del primero se mira: dos meses es más que cualquier vacación. */
+const VENTANA_VACACION = 62;
+
+/** Un día de vacación de una persona, para el aviso del día anterior. */
+type DiaDeVacacion = { aprobado: boolean; pendientes: number[]; turnos: Set<string> };
 
 /** Hoy en La Paz, como AAAA-MM-DD. Un solo criterio para todas las guardas. */
 const hoyLaPaz = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
@@ -698,48 +708,80 @@ export class VacacionesService implements OnModuleDestroy {
   }
 
   /**
-   * Solicitudes cuyo primer día es `fecha` (AAAA-MM-DD) y que siguen en pie, aprobadas o
-   * todavía sin aprobar, con sus fechas y días. Es lo que lee el aviso del día anterior.
+   * Los avisos del día anterior para `fecha` (AAAA-MM-DD): uno por persona que tiene ese
+   * día sin aprobar, con ese día y los que le siguen sin aprobar.
    *
-   * Un rechazo parcial deja la original en RECHAZADO y crea otra aprobada con los días
-   * que quedan, así que acá solo aparecen días vigentes.
+   * Por qué no se mira cada solicitud por separado: las programadas se guardan una por
+   * día. Avisando la víspera de cada solicitud, una semana de vacación eran cinco avisos,
+   * uno cada mañana y con la persona ya de vacaciones. Acá van juntos los días sin aprobar
+   * de la persona mientras entre uno y el siguiente no pase más de una semana: 4, 5, 6, 7 y
+   * 9 de enero salen en un solo aviso, la víspera del 4. Un día que llega más de una semana
+   * después del anterior empieza otro aviso: quien programa el año entero de una vez recibe
+   * uno antes de cada tanda, y no uno en enero que ya liste los días de julio. Si la persona
+   * tiene otro día sin aprobar en la semana anterior a `fecha`, el aviso ya salió con ese.
+   *
+   * Un día con una solicitud aprobada ya está resuelto, aunque tenga otra pendiente: no va
+   * en el aviso. Las aprobadas no tienen este aviso: reciben la boleta en PDF al aprobarse
+   * (RRHH, 28/12/2026). Un rechazo parcial deja la original en RECHAZADO y crea otra
+   * aprobada con los días que quedan, así que acá solo aparecen días vigentes.
    */
-  async solicitudesQueEmpiezan(fecha: string) {
-    const estados = ['APROBADO', ...ESTADOS_SIN_APROBAR];
+  async sinAprobarQueEmpiezan(fecha: string) {
+    const vigentes = ['APROBADO', ...ESTADOS_SIN_APROBAR];
+    const lista = (estados: string[]) => estados.map(() => '?').join(', ');
+    const desde = sumarDias(fecha, -SEPARACION_EN_UN_AVISO);
+    const hasta = sumarDias(fecha, VENTANA_VACACION);
+    // Los días vigentes, de la semana anterior a dos meses después, de quien tiene `fecha` sin aprobar.
     const filas = await this.query(
-      `SELECT s."ID_SOLICITUD", s."EMP_ID", s."TOTAL_DIAS", s."ESTADO", d."FECHA"
+      `SELECT s."ID_SOLICITUD", s."EMP_ID", s."ESTADO", d."FECHA", d."TURNO"
        FROM "MINOILDES"."VAC_SOLICITUD" s
        JOIN "MINOILDES"."VAC_DETALLE_FECHAS" d ON d."ID_SOLICITUD" = s."ID_SOLICITUD"
-       WHERE UPPER(TRIM(s."ESTADO")) IN (${estados.map(() => '?').join(', ')})
-         AND s."ID_SOLICITUD" IN (
-           SELECT "ID_SOLICITUD" FROM "MINOILDES"."VAC_DETALLE_FECHAS"
-           GROUP BY "ID_SOLICITUD"
-           HAVING MIN("FECHA") = TO_DATE(?, 'YYYY-MM-DD'))`,
-      [...estados, fecha], 'vacaciones que empiezan');
+       WHERE UPPER(TRIM(s."ESTADO")) IN (${lista(vigentes)})
+         AND d."FECHA" BETWEEN TO_DATE(?, 'YYYY-MM-DD') AND TO_DATE(?, 'YYYY-MM-DD')
+         AND s."EMP_ID" IN (
+           SELECT s2."EMP_ID"
+           FROM "MINOILDES"."VAC_SOLICITUD" s2
+           JOIN "MINOILDES"."VAC_DETALLE_FECHAS" d2 ON d2."ID_SOLICITUD" = s2."ID_SOLICITUD"
+           WHERE UPPER(TRIM(s2."ESTADO")) IN (${lista(ESTADOS_SIN_APROBAR)})
+             AND d2."FECHA" = TO_DATE(?, 'YYYY-MM-DD'))`,
+      [...vigentes, desde, hasta, ...ESTADOS_SIN_APROBAR, fecha],
+      'vacaciones sin aprobar que empiezan');
 
-    const porSolicitud = new Map<number, { empId: string; totalDias: number; aprobada: boolean; fechas: Set<string> }>();
+    const porPersona = new Map<string, Map<string, DiaDeVacacion>>();
     for (const fila of filas) {
-      const id = Number(fila.ID_SOLICITUD);
+      const empId = String(fila.EMP_ID ?? '').trim();
       const iso = toIsoDate(fila.FECHA);
-      if (!Number.isInteger(id) || id <= 0 || !iso) continue;
-      if (!porSolicitud.has(id)) {
-        porSolicitud.set(id, {
-          empId: String(fila.EMP_ID ?? '').trim(),
-          totalDias: Number(fila.TOTAL_DIAS),
-          aprobada: String(fila.ESTADO ?? '').trim().toUpperCase() === 'APROBADO',
-          fechas: new Set(),
-        });
+      const id = Number(fila.ID_SOLICITUD);
+      if (!empId || !iso || !Number.isInteger(id) || id <= 0) continue;
+      let dias = porPersona.get(empId);
+      if (!dias) porPersona.set(empId, (dias = new Map()));
+      let dia = dias.get(iso);
+      if (!dia) dias.set(iso, (dia = { aprobado: false, pendientes: [], turnos: new Set() }));
+      if (String(fila.ESTADO ?? '').trim().toUpperCase() === 'APROBADO') dia.aprobado = true;
+      else {
+        dia.pendientes.push(id);
+        dia.turnos.add(String(fila.TURNO ?? '').trim().toUpperCase() || 'COMPLETO');
       }
-      porSolicitud.get(id)!.fechas.add(iso);
     }
 
-    return [...porSolicitud].flatMap(([solicitudId, s]) => {
-      const fechas = [...s.fechas].sort();
+    return [...porPersona].flatMap(([empId, dias]) => {
+      const primero = dias.get(fecha);
       // La base ya filtró; esto cubre una FECHA que llegara con hora o en otro formato.
-      if (!s.empId || fechas[0] !== fecha) return [];
-      // Como en contextoDeNotificacion: manda TOTAL_DIAS, porque hay medios días.
-      const dias = Number.isFinite(s.totalDias) && s.totalDias > 0 ? s.totalDias : fechas.length;
-      return [{ solicitudId, empId: s.empId, fechas, dias, aprobada: s.aprobada }];
+      if (!primero || primero.aprobado) return [];
+      // AAAA-MM-DD se ordena y se compara como texto.
+      const sinAprobar = [...dias].filter(([, d]) => !d.aprobado).map(([iso]) => iso).sort();
+      if (sinAprobar.some((iso) => iso >= desde && iso < fecha)) return [];
+
+      const fechas = [fecha];
+      for (const iso of sinAprobar) {
+        if (iso <= fecha) continue;
+        const ultima = fechas[fechas.length - 1];
+        if (iso > hasta || iso > sumarDias(ultima, SEPARACION_EN_UN_AVISO) || fechas.length >= MAX_FECHAS_AVISO) break;
+        fechas.push(iso);
+      }
+      // Hay medios días; la MAÑANA y la TARDE del mismo día suman uno.
+      const total = fechas.reduce((t, iso) => t + Math.min(1,
+        [...dias.get(iso)!.turnos].reduce((s, turno) => s + VacacionesService.diasPorTurno(turno), 0)), 0);
+      return [{ solicitudId: Math.min(...primero.pendientes), empId, fechas, dias: total }];
     });
   }
 

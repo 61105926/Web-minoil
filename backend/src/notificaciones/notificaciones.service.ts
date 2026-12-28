@@ -139,20 +139,20 @@ export class NotificacionesService {
   }
 
   /**
-   * El aviso del día anterior a una vacación. Si está aprobada, que mañana empieza; si
-   * todavía no, que coordine con su supervisor para que la apruebe.
+   * El aviso del día anterior a una vacación que sigue sin aprobar: que la persona
+   * coordine con su supervisor para que la apruebe. Lleva juntos los días sin aprobar que
+   * siguen (VacacionesService.sinAprobarQueEmpiezan). La aprobada no tiene aviso del día
+   * anterior: recibe la boleta al aprobarse.
    */
-  async recordatorio(datos: {
+  async sinAprobar(datos: {
     empId: string | number;
     solicitudId: number;
     fechas: string[];
     dias: number;
-    aprobada: boolean;
   }): Promise<ResultadoPublicacion> {
     const data: DatosRecordatorio = { solicitudId: datos.solicitudId, fechas: datos.fechas, dias: datos.dias };
-    const tipo = datos.aprobada ? 'rrhh.vacaciones.recordatorio' : 'rrhh.vacaciones.sin_aprobar';
     // La solicitud y su primer día: si el job corre de nuevo (un reinicio, otra réplica), el Hub no lo duplica.
-    return this.publicar(tipo, datos.empId, data, `${datos.solicitudId}:${datos.fechas[0]}`);
+    return this.publicar('rrhh.vacaciones.sin_aprobar', datos.empId, data, `${datos.solicitudId}:${datos.fechas[0]}`);
   }
 
   /**

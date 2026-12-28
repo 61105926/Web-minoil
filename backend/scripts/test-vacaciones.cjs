@@ -500,3 +500,90 @@ test('rechazar no arma boleta ni avisa a reemplazantes', async () => {
   assert.deepEqual(avisos.reemplazos, []);
   assert.ok(!consultas.some((sql) => sql.includes('EMP_INFO_BASICO')));
 });
+
+/** Aviso del día anterior. Personas, solicitudes y fechas ficticias. */
+function avisosSinAprobar(filas) {
+  const consultas = [];
+  const service = new VacacionesService({ query: async (sql, params) => { consultas.push({ sql, params }); return filas; } });
+  return { consultas, para: (fecha) => service.sinAprobarQueEmpiezan(fecha) };
+}
+const dia = (id, emp, fecha, estado = 'PROCESO', turno = 'COMPLETO') =>
+  ({ ID_SOLICITUD: id, EMP_ID: emp, ESTADO: estado, FECHA: fecha, TURNO: turno });
+
+test('aviso del día anterior: una programada de varios días (una solicitud por día) es un solo aviso', async () => {
+  const { consultas, para } = avisosSinAprobar([
+    dia(101, '5', '2026-12-29'), dia(102, '5', '2026-12-30'), dia(103, '5', '2026-12-31', 'PROCESO', 'TARDE'),
+  ]);
+  assert.deepEqual(await para('2026-12-29'), [
+    { solicitudId: 101, empId: '5', fechas: ['2026-12-29', '2026-12-30', '2026-12-31'], dias: 2.5 },
+  ]);
+  // Los días siguientes ya no avisan: la persona está de vacaciones y ya tuvo su aviso.
+  assert.deepEqual(await para('2026-12-30'), []);
+  assert.deepEqual(await para('2026-12-31'), []);
+  // Las fechas van enlazadas; se lee de la semana anterior a dos meses después.
+  assert.deepEqual(consultas[0].params, [
+    'APROBADO', 'PROCESO', 'PENDIENTE', 'PRE-APROBADO', 'PREAPROBADO', '2026-12-22', '2027-03-01',
+    'PROCESO', 'PENDIENTE', 'PRE-APROBADO', 'PREAPROBADO', '2026-12-29',
+  ]);
+  assert.ok(!consultas[0].sql.includes('2026-12-29'));
+});
+
+test('aviso del día anterior: van juntos los días con hasta una semana entre uno y otro', async () => {
+  // 4, 5, 6, 7 y 9 de enero: el viernes 8 trabaja y el sábado 9 vuelve a tener vacación.
+  const enero = avisosSinAprobar([
+    dia(201, '7', '2027-01-04'), dia(202, '7', '2027-01-05'), dia(203, '7', '2027-01-06'),
+    dia(204, '7', '2027-01-07'), dia(205, '7', '2027-01-09'),
+  ]);
+  assert.deepEqual(await enero.para('2027-01-04'), [
+    { solicitudId: 201, empId: '7', fechas: ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-09'], dias: 5 },
+  ]);
+  assert.deepEqual(await enero.para('2027-01-09'), []);
+
+  // Justo una semana entre uno y otro, junto; ocho días, otro aviso.
+  const semanas = avisosSinAprobar([dia(211, '8', '2027-01-08'), dia(212, '8', '2027-01-15'), dia(213, '8', '2027-01-23')]);
+  assert.deepEqual(await semanas.para('2027-01-08'), [{ solicitudId: 211, empId: '8', fechas: ['2027-01-08', '2027-01-15'], dias: 2 }]);
+  assert.deepEqual(await semanas.para('2027-01-15'), []);
+  assert.deepEqual(await semanas.para('2027-01-23'), [{ solicitudId: 213, empId: '8', fechas: ['2027-01-23'], dias: 1 }]);
+
+  // Todo el año programado de una vez: enero y julio son avisos distintos.
+  const anio = avisosSinAprobar([dia(221, '9', '2027-01-04'), dia(222, '9', '2027-01-05'), dia(223, '9', '2027-07-12')]);
+  assert.deepEqual(await anio.para('2027-01-04'), [{ solicitudId: 221, empId: '9', fechas: ['2027-01-04', '2027-01-05'], dias: 2 }]);
+  assert.deepEqual(await anio.para('2027-07-12'), [{ solicitudId: 223, empId: '9', fechas: ['2027-07-12'], dias: 1 }]);
+});
+
+test('aviso del día anterior: las aprobadas no avisan ni van en el aviso', async () => {
+  const { para } = avisosSinAprobar([
+    dia(301, '10', '2026-12-29', 'APROBADO'), dia(302, '10', '2026-12-30'),
+    dia(303, '10', '2026-12-31', 'APROBADO'), dia(304, '10', '2027-01-04', 'PRE-APROBADO'),
+    // 11: el mismo día aprobado en una solicitud y pendiente en otra cuenta como aprobado.
+    dia(311, '11', '2026-12-29', 'APROBADO'), dia(312, '11', '2026-12-29'),
+  ]);
+  assert.deepEqual(await para('2026-12-29'), []);
+  assert.deepEqual(await para('2026-12-30'), [{ solicitudId: 302, empId: '10', fechas: ['2026-12-30', '2027-01-04'], dias: 2 }]);
+  assert.deepEqual(await para('2027-01-04'), []);
+});
+
+test('aviso del día anterior: medios días, la solicitud más baja del primer día y el tope de 62 fechas', async () => {
+  const { para } = avisosSinAprobar([
+    dia(401, '12', '2026-12-29', 'PROCESO', 'MAÑANA'), dia(400, '12', '2026-12-29', 'PROCESO', 'Tarde'),
+    dia(402, '12', '2026-12-30', 'PENDIENTE', 'MAÑANA'),
+    // 13 no tiene el 29 sin aprobar: aunque la base lo devolviera, no se le avisa ese día.
+    dia(411, '13', '2026-12-30'),
+    // 15: un día sin aprobar de hace semanas no tapa el aviso de este.
+    dia(431, '15', '2026-12-01'), dia(432, '15', '2026-12-29'),
+    // Filas que no sirven: sin persona o con una fecha que no es fecha.
+    dia(421, '', '2026-12-29'), dia(422, '14', 'no es fecha'),
+  ]);
+  assert.deepEqual(await para('2026-12-29'), [
+    { solicitudId: 400, empId: '12', fechas: ['2026-12-29', '2026-12-30'], dias: 1.5 },
+    { solicitudId: 432, empId: '15', fechas: ['2026-12-29'], dias: 1 },
+  ]);
+
+  // Tres meses seguidos: el aviso lleva lo que acepta el Hub, 62 fechas.
+  const largos = Array.from({ length: 90 }, (_, i) =>
+    dia(500 + i, '16', new Date(Date.UTC(2027, 0, 4 + i)).toISOString().slice(0, 10)));
+  const [aviso] = await avisosSinAprobar(largos).para('2027-01-04');
+  assert.equal(aviso.fechas.length, 62);
+  assert.equal(aviso.fechas[61], '2027-03-06');
+  assert.equal(aviso.dias, 62);
+});

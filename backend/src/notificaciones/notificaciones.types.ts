@@ -51,8 +51,9 @@ export interface DatosDiasRechazados {
 }
 
 /**
- * Datos de rrhh.vacaciones.recordatorio (mañana empieza esta vacación aprobada) y de
- * rrhh.vacaciones.sin_aprobar (mañana empieza y todavía no la aprobaron).
+ * Datos de rrhh.vacaciones.sin_aprobar (mañana empieza una vacación y todavía no la
+ * aprobaron) y de rrhh.vacaciones.recordatorio (mañana empieza, aprobada). Desde el
+ * 28/12/2026 solo se publica el primero: la aprobada recibe la boleta al aprobarse.
  */
 export interface DatosRecordatorio {
   solicitudId: number;

@@ -30,13 +30,15 @@ export function enLaPaz(iso: string, hhmm: string): number {
 }
 
 /**
- * Recordatorio del día anterior: todos los días, a la hora de VACACIONES_RECORDATORIO_HORA
- * (de La Paz), le avisa al Hub cada vacación que empieza mañana. Si está aprobada, el
- * recordatorio; si todavía no, que la persona coordine con su supervisor (la jefatura aún
- * puede aprobarla el primer día, después ya no).
+ * Aviso del día anterior: todos los días, a la hora de VACACIONES_RECORDATORIO_HORA (de La
+ * Paz), le avisa al Hub cada vacación que empieza mañana y sigue sin aprobar, para que la
+ * persona coordine con su supervisor (la jefatura aún puede aprobarla el primer día,
+ * después ya no). En un solo aviso van los días sin aprobar que siguen, mientras entre uno
+ * y otro no pase más de una semana, aunque las programadas se guarden una por día
+ * (VacacionesService.sinAprobarQueEmpiezan). Las aprobadas no tienen este aviso: reciben
+ * la boleta al aprobarse (RRHH, 28/12/2026).
  *
- * Apagado si no se configura una hora: RRHH pidió que no salgan avisos día a día, solo la
- * boleta al aprobar.
+ * Apagado si no se configura una hora: RRHH pidió que no salgan avisos día a día.
  *
  * Acá no se elige canal ni se redacta nada. El Hub lo manda por correo, y por WhatsApp
  * (al LID) solo a quien no tiene correo.
@@ -54,8 +56,8 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
   private reintento: NodeJS.Timeout | null = null;
   private corriendo = false;
   /**
-   * Las solicitudes ya publicadas para ese día, para no repetirlas en los reintentos. Una
-   * por solicitud: si la aprueban entre dos pasadas, ya tuvo su aviso del día.
+   * Los avisos ya publicados para ese día, por la solicitud de su primer día, para no
+   * repetirlos en los reintentos.
    */
   private publicadas = { dia: '', ids: new Set<number>() };
 
@@ -75,7 +77,7 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
       return;
     }
     this.programar();
-    this.log.log(`Recordatorio de vacaciones: todos los días a las ${this.hora} (La Paz), de las que empiezan al día siguiente.`);
+    this.log.log(`Recordatorio de vacaciones: todos los días a las ${this.hora} (La Paz), de las que empiezan al día siguiente sin aprobar.`);
 
     // Arrancó después de la hora de hoy (un despliegue, una caída): lo de hoy se corre igual,
     // pero a los 3 minutos. Antes corre la carga del personal (al minuto de arrancar): sin
@@ -145,16 +147,16 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
   }
 
   /**
-   * Publica el aviso de cada vacación, aprobada o no, que empieza al día siguiente de
-   * `ahora`. Devuelve cuántos hay que reintentar; si la base no respondió, al menos uno.
+   * Publica el aviso de cada vacación sin aprobar que empieza al día siguiente de `ahora`.
+   * Devuelve cuántos hay que reintentar; si la base no respondió, al menos uno.
    */
   async publicarLasDeManana(ahora: number): Promise<number> {
     const manana = diaSiguiente(fechaLaPaz(ahora));
     if (this.publicadas.dia !== manana) this.publicadas = { dia: manana, ids: new Set() };
 
-    let solicitudes: Awaited<ReturnType<VacacionesService['solicitudesQueEmpiezan']>>;
+    let avisos: Awaited<ReturnType<VacacionesService['sinAprobarQueEmpiezan']>>;
     try {
-      solicitudes = await this.vacaciones.solicitudesQueEmpiezan(manana);
+      avisos = await this.vacaciones.sinAprobarQueEmpiezan(manana);
     } catch (e) {
       this.log.warn(`No se pudieron leer las vacaciones que empiezan el ${manana}: ${(e as Error)?.message ?? e}`);
       return 1;
@@ -163,19 +165,17 @@ export class RecordatorioVacacionesService implements OnModuleInit, OnModuleDest
     let publicadas = 0;
     let pendientes = 0;
     let rechazadas = 0;
-    for (const s of solicitudes) {
-      if (this.publicadas.ids.has(s.solicitudId)) continue;
-      const r = await this.notificaciones.recordatorio(s);
+    for (const a of avisos) {
+      if (this.publicadas.ids.has(a.solicitudId)) continue;
+      const r = await this.notificaciones.sinAprobar(a);
       if (r === 'publicado') {
-        this.publicadas.ids.add(s.solicitudId);
+        this.publicadas.ids.add(a.solicitudId);
         publicadas++;
       } else if (r === 'reintentar') pendientes++;
       else rechazadas++;
     }
-    const sinAprobar = solicitudes.filter((s) => !s.aprobada).length;
     this.log.log(
-      `Vacaciones que empiezan el ${manana}: ${solicitudes.length} ` +
-        `(${solicitudes.length - sinAprobar} aprobadas, ${sinAprobar} sin aprobar). ` +
+      `Vacaciones sin aprobar que empiezan el ${manana}: ${avisos.length}. ` +
         `Publicadas ahora ${publicadas}, por reintentar ${pendientes}, rechazadas por el Hub ${rechazadas}.`,
     );
     return pendientes;

@@ -26,3 +26,9 @@ export function toIsoDate(value: unknown): string | null {
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
   return parts.join('-');
 }
+
+/** AAAA-MM-DD más `n` días; `n` puede ser negativo. */
+export function sumarDias(iso: string, n: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
