@@ -40,6 +40,10 @@ const TIPOS_TEXTO = new Set(['NVARCHAR', 'VARCHAR', 'NCHAR', 'CHAR', 'ALPHANUM',
 const MAX_COMMENT_SAP = 254;
 /** Tope del OR de fechas contra U_COMMENT: dos meses de vacación es más que de sobra. */
 const MAX_FECHAS_SAP = 62;
+/** HANA: clave única violada. Acá significa que otro insert se llevó el Code primero. */
+const HANA_CLAVE_DUPLICADA = 301;
+/** Intentos de conseguir un Code libre en @PLVCH antes de darse por vencido. */
+const INTENTOS_CODE = 5;
 /** Mover una solicitud a estos estados la encamina a emitir boleta en SAP. */
 const ESTADOS_QUE_APRUEBAN = ['APROBADO'];
 /**
@@ -1087,6 +1091,48 @@ export class VacacionesService implements OnModuleDestroy {
     return { sql: `(${params.map(() => `"U_COMMENT" LIKE '%' || ? || '%'`).join(' OR ')})`, params };
   }
 
+  /**
+   * Inserta una fila en @PLVCH con el Code siguiente, reintentando si otro se lo llevó.
+   *
+   * El Code sale de MAX("Code") + 1, que no es atómico. El backend usa una sola conexión
+   * a HANA, así que dos operaciones simultáneas no se pisan a mitad de una consulta, pero
+   * sí se intercalan entre consultas: las dos leen el mismo máximo y las dos piden el
+   * mismo número. La segunda chocaba contra la clave primaria y el INSERT fallaba.
+   *
+   * Eso no era un error inocuo. En reemitirBoleta el INSERT va después de anular la
+   * boleta vieja, y el catch la devuelve a 'A' para no dejar al empleado sin nada: con la
+   * boleta nueva ya emitida por la otra operación, quedaban las dos vivas y el empleado
+   * con días contados dos veces en SAP. Es lo que les pasó a tres personas el 29/12/2026.
+   *
+   * `construir` recibe el Code y devuelve las columnas, y se vuelve a llamar en cada
+   * intento porque Code, Name y U_DOCVAC dependen de él.
+   */
+  private async insertarEnPlvch(construir: (code: string) => [string, unknown][]): Promise<string> {
+    for (let intento = 1; ; intento++) {
+      const [last] = await this.query(
+        'SELECT MAX("Code") AS LAST_CODE FROM "BD_MINOIL_PROD"."@PLVCH"', [], 'último Code @PLVCH');
+      const lastCode = last?.LAST_CODE;
+      const code = lastCode ? String(parseInt(lastCode, 10) + 1).padStart(8, '0') : '00000001';
+      const columns = construir(code);
+
+      try {
+        await this.db.query(
+          `INSERT INTO "BD_MINOIL_PROD"."@PLVCH" (${columns.map(([c]) => `"${c}"`).join(', ')})
+           VALUES (${columns.map(() => '?').join(', ')})`, columns.map(([, v]) => v), true);
+        return code;
+      } catch (error: any) {
+        if (!VacacionesService.esCodeOcupado(error) || intento >= INTENTOS_CODE) throw error;
+        this.log.warn(`El Code ${code} de @PLVCH ya estaba tomado; reintento ${intento} de ${INTENTOS_CODE}.`);
+      }
+    }
+  }
+
+  /** Si el INSERT falló porque ese Code ya existe. El texto cubre drivers que no traen código. */
+  private static esCodeOcupado(error: any): boolean {
+    if (error?.code === HANA_CLAVE_DUPLICADA) return true;
+    return /unique constraint|duplicate key/i.test(String(error?.message ?? ''));
+  }
+
   /** Las filas cuyo U_COMMENT tiene de verdad alguna de estas fechas. */
   private conFechas(filas: Row[], ddmm: string[]) {
     const buscadas = new Set(ddmm);
@@ -1132,11 +1178,8 @@ export class VacacionesService implements OnModuleDestroy {
       }
     }
 
-    const [last] = await this.query('SELECT MAX("Code") AS LAST_CODE FROM "BD_MINOIL_PROD"."@PLVCH"', [], 'último Code @PLVCH');
-    const lastCode = last?.LAST_CODE;
-    const code = lastCode ? String(parseInt(lastCode, 10) + 1).padStart(8, '0') : '00000001';
-
-    const columns: [string, unknown][] = [
+    // El Code lo asigna insertarEnPlvch, que reintenta si otra operación se lo lleva.
+    const construir = (code: string): [string, unknown][] => [
       ['Code', code], ['Name', code], ['U_DOCVAC', Number(code)], ['U_FECHA', data.FECHA], ['U_HORA', 0],
       ['U_EMPID', data.EMPID], ['U_COMMENT', optional(data.COMMENT)], ['U_AUTOR', '0'],
       ['U_FROMDATE', data.FROMDATE], ['U_TODATE', data.TODATE], ['U_NUMDIAS', optional(data.NUMDIAS)],
@@ -1151,7 +1194,8 @@ export class VacacionesService implements OnModuleDestroy {
       ['U_FROMDATE4', data.FROMDATE4], ['U_TODATE4', data.TODATE4],
     ];
 
-    const largos = await this.camposQueNoEntran(columns);
+    // El largo de Code es fijo, así que para esta comprobación da igual cuál se asigne.
+    const largos = await this.camposQueNoEntran(construir('00000000'));
     if (largos.length) {
       // Solo el nombre del campo y los largos: el valor tiene datos personales.
       console.warn(`[VACACIONES] INSERT @PLVCH no enviado, no entra en SAP: ${
@@ -1163,10 +1207,9 @@ export class VacacionesService implements OnModuleDestroy {
       });
     }
 
+    let code: string;
     try {
-      await this.db.query(
-        `INSERT INTO "BD_MINOIL_PROD"."@PLVCH" (${columns.map(([c]) => `"${c}"`).join(', ')})
-         VALUES (${columns.map(() => '?').join(', ')})`, columns.map(([, v]) => v), true);
+      code = await this.insertarEnPlvch(construir);
     } catch (error: any) {
       console.error(`[VACACIONES] Falló INSERT @PLVCH; código HANA: ${error.code ?? 'no disponible'}${
         error.code === 274 ? ' (un valor es más largo que su columna)' : ''}`);
@@ -1512,17 +1555,16 @@ export class VacacionesService implements OnModuleDestroy {
   private async insertarBoletaDerivada(
     boleta: Row, quedanIso: string[], periodos: { desde: string; hasta: string; dias: number }[], rechazadasDdmm: Set<string>,
   ) {
-    const [last] = await this.query(
-      'SELECT MAX("Code") AS LAST_CODE FROM "BD_MINOIL_PROD"."@PLVCH"', [], 'último Code @PLVCH');
-    const lastCode = last?.LAST_CODE;
-    const code = lastCode ? String(parseInt(lastCode, 10) + 1).padStart(8, '0') : '00000001';
     const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
     const p = (i: number) => periodos[i];
+    // Fuera del armado de columnas: insertarEnPlvch puede llamarlo varias veces y esto
+    // no depende del Code.
+    const comment = this.commentSin(boleta.U_COMMENT, rechazadasDdmm, await this.maxComment());
 
-    const columns: [string, unknown][] = [
+    const construir = (code: string): [string, unknown][] => [
       ['Code', code], ['Name', code], ['U_DOCVAC', Number(code)], ['U_FECHA', hoy], ['U_HORA', 0],
       ['U_EMPID', boleta.U_EMPID],
-      ['U_COMMENT', this.commentSin(boleta.U_COMMENT, rechazadasDdmm, await this.maxComment())],
+      ['U_COMMENT', comment],
       ['U_AUTOR', '0'],
       ['U_FROMDATE', p(0)?.desde ?? null], ['U_TODATE', p(0)?.hasta ?? null],
       ['U_NUMDIAS', quedanIso.length],
@@ -1539,10 +1581,7 @@ export class VacacionesService implements OnModuleDestroy {
       ['U_FROMDATE4', null], ['U_TODATE4', null],
     ];
 
-    await this.db.query(
-      `INSERT INTO "BD_MINOIL_PROD"."@PLVCH" (${columns.map(([c]) => `"${c}"`).join(', ')})
-       VALUES (${columns.map(() => '?').join(', ')})`, columns.map(([, v]) => v), true);
-    return code;
+    return this.insertarEnPlvch(construir);
   }
 
   /** Marca la solicitud como rechazada y crea una nueva, aprobada, con los días que quedan. */
