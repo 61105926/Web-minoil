@@ -95,11 +95,31 @@ dirección, ve "No tienes acceso"; un cargo sin módulos ve "Aún no tienes mód
   persona (con sus excepciones), incluidos los cambios todavía sin guardar.
 - **APIs protegidas:** las de la web de cada módulo (`ModuloGuard` + `@Modulo(...)`): Impostor (`/impostor`),
   Reemplazo (`/reemplazo-cerveza`), `/salas` y `/productos` (Impostor o Reemplazo), Programación
-  (`/api/v1/categoria-relevamiento`), Distribuidores (lista, alta, trayectoria y clientes del día), Control de
-  vehículo y Permisos. No se tocan las de la app móvil: `/api/v1/mobile/productos`,
+  (`/api/v1/categoria-relevamiento`), R-15 (`/r-15`), Distribuidores (lista, alta, trayectoria y clientes del día),
+  Control de vehículo y Permisos. No se tocan las de la app móvil: `/api/v1/mobile/productos`,
   `/api/v1/mobile/categoria-relevamiento`, `PUT /api/v1/mobile/distribuidores/ubicacion` y las demás con
   `MobileJwtGuard`. Un rechazo queda en el log como `[PERMISOS] usuario (cargo) no tiene acceso a ...`.
 - **Una sola vez:** crear las tablas con `backend/sql/permisos.sql`.
+
+## R-15
+
+Vencimientos por sala. Junta en una pantalla el Inventario y la Consulta del R-15 de Laravel (la ficha de ajuste y
+el PDF R-341 no se pasaron). Se elige cadena y sala de la regional del usuario (`Territory` de OCRD, que sale del
+claim `code_regional` del token; sin él, 2), el producto (OITM sin congelados; se busca por nombre, código o código
+de barras), el tipo de censo (`MINOILDES.TRADE_TipoCenso`), la fecha de vencimiento y la cantidad. Al lado se ve lo
+cargado este mes en esa sala, por día de carga, con aviso de vencido o de que vence en 30 días o menos, y se puede
+borrar un registro.
+
+- **Dónde guarda:** `MINOILDES.TRADE_StockLotes`, como Laravel: si la sala ya tiene este mes el mismo producto con el
+  mismo censo y vencimiento, se reemplaza la cantidad; si no, se crea el registro. El vencimiento va de un año atrás
+  a tres adelante y la cantidad de 1 a 99.999. La tabla no guarda quién cargó; el log del backend sí
+  (`[R-15] usuario creado|actualizado|borró: producto en sala, ...`).
+- **API** (`backend/src/r-15/`, módulo `r-15`): `GET /r-15/catalogo`, `GET /r-15/registros?sala=`,
+  `POST /r-15/registros` y `DELETE /r-15/registros`. Solo acepta salas de la regional del usuario y solo borra
+  registros de este mes.
+- **Al desplegar:** darle el módulo R-15 en Permisos a los cargos que lo usan (por ejemplo Mercaderista); no está
+  entre los del modo inicial. No hay tablas nuevas.
+- **Pruebas sin HANA:** en `backend`, `npm run build` y `node --test scripts/test-r-15.cjs`.
 
 ## Control de vehículo
 

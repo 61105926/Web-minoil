@@ -24,6 +24,7 @@ import { LegacyApiModule } from './legacy-api/legacy-api.module';
 import { NotaDespachoModule } from './nota-despacho/nota-despacho.module';
 import { ControlVehiculoModule } from './control-vehiculo/control-vehiculo.module';
 import { PermisosModule } from './permisos/permisos.module';
+import { R15Module } from './r-15/r-15.module';
 
 @Module({
   imports: [
@@ -61,6 +62,7 @@ import { PermisosModule } from './permisos/permisos.module';
     RelevamientoModule,
     ControlVehiculoModule,
     PermisosModule,
+    R15Module,
     SpaModule, // Importar al final para que se registre después de los demás controladores
   ],
 })

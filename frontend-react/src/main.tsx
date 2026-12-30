@@ -15,6 +15,7 @@ import "@/styles/globals.css";
 const RelevamientoImpostor = lazy(() => import("@/pages/relevamiento-impostor"));
 const ReemplazoCerveza = lazy(() => import("@/pages/reemplazo-cerveza"));
 const ProgramacionRelevamiento = lazy(() => import("@/pages/programacion-relevamiento"));
+const R15 = lazy(() => import("@/pages/r-15"));
 const Materiales = lazy(() => import("@/pages/materiales"));
 const Distribuidores = lazy(() => import("@/pages/distribuidores"));
 const ControlVehiculo = lazy(() => import("@/pages/control-vehiculo"));
@@ -42,6 +43,7 @@ createRoot(document.getElementById("root")!).render(
                                         <Route path="/relevamiento-impostor" element={<RelevamientoImpostor />} />
                                         <Route path="/reemplazo-cerveza" element={<ReemplazoCerveza />} />
                                         <Route path="/programacion-relevamiento" element={<ProgramacionRelevamiento />} />
+                                        <Route path="/r-15" element={<R15 />} />
                                         <Route path="/materiales" element={<Materiales />} />
                                         <Route path="/distribuidores" element={<Distribuidores />} />
                                         <Route path="/control-vehiculo" element={<ControlVehiculo />} />

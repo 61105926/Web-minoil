@@ -23,6 +23,7 @@ const CORTO: Record<ModuloId, string> = {
     "relevamiento-impostor": "Impostor",
     "reemplazo-cerveza": "Reemplazo",
     "programacion-relevamiento": "Programación",
+    "r-15": "R-15",
     materiales: "POP",
     distribuidores: "Distribuidores",
     "control-vehiculo": "Vehículo",

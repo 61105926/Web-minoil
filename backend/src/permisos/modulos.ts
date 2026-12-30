@@ -6,6 +6,7 @@ export const MODULOS = [
   { id: 'relevamiento-impostor', nombre: 'Relevamiento de impostor', niveles: ['ver'] },
   { id: 'reemplazo-cerveza', nombre: 'Reemplazo de cerveza', niveles: ['ver'] },
   { id: 'programacion-relevamiento', nombre: 'Programación de relevamiento', niveles: ['ver'] },
+  { id: 'r-15', nombre: 'R-15', niveles: ['ver'] },
   { id: 'materiales', nombre: 'Materiales POP', niveles: ['ver'] },
   { id: 'distribuidores', nombre: 'Distribuidores', niveles: ['ver'] },
   { id: 'control-vehiculo', nombre: 'Control de vehículo', niveles: ['registrar', 'todos'] },

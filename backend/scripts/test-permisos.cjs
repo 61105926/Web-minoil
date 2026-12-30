@@ -208,7 +208,8 @@ test('la matriz agrupa cargos escritos distinto y solo la ve quien tiene Permiso
   const { status, body } = await pedir('/matriz', ADMIN);
   assert.equal(status, 200);
   assert.equal(body.modoInicial, true);
-  assert.equal(body.modulos.length, 7);
+  assert.equal(body.modulos.length, 8);
+  assert.deepEqual(body.modulos.find((m) => m.id === 'r-15'), { id: 'r-15', nombre: 'R-15', niveles: ['ver'] });
   const ventas = body.cargos.find((c) => c.cargo === 'ejecutivo de ventas');
   assert.deepEqual([ventas.etiqueta, ventas.personas], ['Ejecutivo De Ventas', 3]);
   assert.equal(body.cargos[0], ventas, 'ordenados por cantidad de personas');

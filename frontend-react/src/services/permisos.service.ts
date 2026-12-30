@@ -1,7 +1,7 @@
 import authService from "./auth.service";
 
 export type ModuloId =
-    "relevamiento-impostor" | "reemplazo-cerveza" | "programacion-relevamiento" | "materiales" | "distribuidores" | "control-vehiculo" | "permisos";
+    "relevamiento-impostor" | "reemplazo-cerveza" | "programacion-relevamiento" | "r-15" | "materiales" | "distribuidores" | "control-vehiculo" | "permisos";
 
 /** Módulo → nivel ("ver"; en control-vehiculo "registrar" o "todos"). Un módulo que no aparece no se ve. */
 export type Permisos = Partial<Record<ModuloId, string>>;
