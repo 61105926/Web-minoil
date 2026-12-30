@@ -399,13 +399,114 @@ export class VacacionesService implements OnModuleDestroy {
     // tomaron. Desde el botón no puede pasar (solo aparece sobre las no aprobadas).
     if (estado === 'RECHAZADO' || estado === 'ELIMINADO') await this.verificarRechazable(idSolicitud);
 
+    // Rechazar algo aprobado no termina en MINOILDES: en @PLVCH quedó una boleta viva que
+    // hay que anular. Se hace acá y SAP va primero, igual que en rechazoParcial, así un
+    // fallo no guarda nada y el jefe ve el error en vez de un cambio a medias.
+    const sap = estado === 'RECHAZADO' || estado === 'ELIMINADO'
+      ? await this.anularBoletaDeSolicitud(idSolicitud)
+      : null;
+
     await this.query('CALL "MINOILDES"."VAC_ACTUALIZAR_ESTADO"(?, ?, ?)', [idSolicitud, estado, comentario],
       'VAC_ACTUALIZAR_ESTADO');
 
     // Después del cambio, nunca antes: el aviso cuenta un hecho, no una intención.
     await this.derivarCambioDeEstado(idSolicitud, estado, comentario, seleccion);
 
-    return { success: true, message: 'Solicitud actualizada correctamente', data: { id_solicitud: idSolicitud, estado } };
+    return {
+      success: true,
+      message: 'Solicitud actualizada correctamente',
+      data: { id_solicitud: idSolicitud, estado },
+      ...(sap ? { sap } : {}),
+      ...(sap?.advertencia ? { advertencia: sap.advertencia } : {}),
+    };
+  }
+
+  /**
+   * Anula en SAP la boleta de una solicitud que se está rechazando, reemitiéndola con los
+   * días que nadie rechazó. Devuelve null cuando no había nada que anular.
+   *
+   * Por qué lo decide el backend y no la pantalla. Hasta ahora cada vista miraba el estado
+   * que tenía en memoria para saber si llamar a /vacaciones/sap/estado, y si la llamada
+   * fallaba el aviso moría en un toast: cerrando la pestaña no quedaba rastro. Peor, tres
+   * de las seis pantallas que rechazan ni siquiera lo intentaban. De ahí salieron las
+   * boletas vivas en SAP sobre días que acá figuran rechazados (29/12/2026, empleados 127
+   * y 90, y las dos de 182). Acá el estado se lee de la base y el fallo corta la operación.
+   *
+   * Se exige que la solicitud esté APROBADA, y no se busca la boleta por fecha a secas, a
+   * propósito: @PLVCH no guarda ID_SOLICITUD, así que lo único que la liga a la solicitud
+   * son las fechas de U_COMMENT. Si alguien cancela una solicitud pendiente cuyos días
+   * coinciden con los de otra ya aprobada, la boleta que aparece es la de la aprobada, y
+   * anularla sería sacarle al empleado días que sí tiene concedidos.
+   */
+  private async anularBoletaDeSolicitud(idSolicitud: number) {
+    const [solicitud] = await this.query(
+      'SELECT "EMP_ID", "ESTADO" FROM "MINOILDES"."VAC_SOLICITUD" WHERE "ID_SOLICITUD" = ?',
+      [idSolicitud], 'VAC_SOLICITUD');
+    // Que la inexistencia la resuelva el procedimiento, como viene haciendo.
+    if (!solicitud) return null;
+    // Sin aprobación no hay boleta: la fila de @PLVCH se escribe recién al aprobar.
+    if (String(solicitud.ESTADO ?? '').toUpperCase() !== 'APROBADO') return null;
+
+    const { fechas } = await this.fechasDeSolicitud(idSolicitud);
+    if (!fechas.length) return null;
+
+    // Sin empleado no hay forma de buscar la boleta, y seguir sería volver al problema de
+    // antes: el rechazo guardado acá y la boleta viva allá. Mejor frenar y decirlo.
+    const empId = Number(solicitud.EMP_ID);
+    if (!Number.isInteger(empId)) {
+      throw new HttpException({
+        success: false,
+        message: `La solicitud ${idSolicitud} está aprobada pero no tiene un EMP_ID legible ` +
+          `("${solicitud.EMP_ID}"), así que no se puede ubicar su boleta en SAP. El rechazo no se ` +
+          'guardó: si se guardara, la boleta quedaría viva sobre días que figuran rechazados.',
+      }, 502);
+    }
+    const rechazadasDdmm = new Set(fechas.map((iso) => iso.split('-').reverse().join('-')));
+    const filtro = this.filtroFechasComment([...rechazadasDdmm]);
+
+    // Solo las vivas: una ya anulada no se anula dos veces, y reemitirla duplicaría días.
+    const vivas = this.conFechas(await this.query(
+      `SELECT * FROM "BD_MINOIL_PROD"."@PLVCH"
+       WHERE "U_EMPID" = ? AND ("U_ESTADO" IS NULL OR "U_ESTADO" <> 'R')
+       AND ${filtro.sql}
+       ORDER BY "Code"`,
+      [empId, ...filtro.params], 'localizar boletas @PLVCH'), [...rechazadasDdmm]);
+
+    // No encontrar ninguna es una respuesta, no un silencio: si la consulta hubiera
+    // fallado, this.query levanta y el rechazo no se guarda.
+    if (!vivas.length) {
+      this.log.warn(
+        `La solicitud ${idSolicitud} figura aprobada pero no tiene boleta viva en @PLVCH ` +
+        `(empleado ${empId}, ${fechas.join(', ')}). Se rechaza igual: no hay nada que anular.`);
+      return null;
+    }
+
+    this.verificarBoletaRechazable(vivas);
+
+    const anuladas: string[] = [];
+    const nuevas: string[] = [];
+    let colapsado = false;
+    // De a una: reemitir es anular y volver a insertar, así que cada boleta parte del
+    // resultado de la anterior. En paralelo se pisaban por el Code.
+    for (const boleta of vivas) {
+      const r = await this.reemitirBoleta(boleta, rechazadasDdmm);
+      anuladas.push(r.anulada);
+      if (r.nueva) nuevas.push(r.nueva);
+      if (r.colapsado) colapsado = true;
+    }
+
+    const advertencia = colapsado
+      ? 'Los días que quedan vigentes forman más de 4 tramos y SAP solo admite 4: la boleta nueva ' +
+        'se emitió como un rango corrido de la primera a la última fecha. El total de días es ' +
+        'correcto, pero el detalle del R-300 no lo refleja. Conviene revisarla.'
+      : nuevas.length
+        ? `La boleta cubría días que siguen vigentes, así que se reemitió. Nuevo N°: ${nuevas.join(', ')}.`
+        : null;
+
+    this.log.log(`Solicitud ${idSolicitud}: anuladas en SAP ${anuladas.join(', ')}` +
+      (nuevas.length ? `; reemitidas como ${nuevas.join(', ')}` : ''));
+
+    return { anuladas, nuevas, colapsado, advertencia };
   }
 
   /**
@@ -1540,10 +1641,28 @@ export class VacacionesService implements OnModuleDestroy {
       const nuevo = await this.insertarBoletaDerivada(boleta, quedanIso, periodos, rechazadasDdmm);
       return { estado: 'reemitida' as const, anulada: code, nueva: nuevo, colapsado };
     } catch (error: any) {
+      const motivo = String(error?.response?.message ?? error?.message ?? error);
       // Devolver la boleta vieja a su estado anterior: si no, el empleado pierde todos los días.
-      await this.query(
-        `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = ? WHERE "Code" = ?`,
-        [estadoPrevio, code], 'revertir anulación @PLVCH');
+      try {
+        await this.query(
+          `UPDATE "BD_MINOIL_PROD"."@PLVCH" SET "U_ESTADO" = ? WHERE "Code" = ?`,
+          [estadoPrevio, code], 'revertir anulación @PLVCH');
+      } catch (revertError: any) {
+        // Lo peor que puede pasar: la boleta quedó anulada y sin reemplazo. Se dice cuál
+        // es y en qué estado estaba, que es lo único que hace falta para arreglarla a mano.
+        // Antes este error tapaba al original y nadie sabía qué había quedado abierto.
+        this.log.error(
+          `La boleta ${code} quedó ANULADA sin reemplazo en SAP y no se pudo revertir a ` +
+          `'${estadoPrevio}'. Emitir la nueva falló por: ${motivo}. Revertir falló por: ` +
+          `${String(revertError?.message ?? revertError)}.`);
+        throw new HttpException({
+          success: false,
+          message: `No se pudo emitir la boleta nueva en SAP y tampoco revertir la anulación: la boleta ` +
+            `${code} quedó anulada y sin reemplazo. El rechazo NO se guardó. Hay que corregirla a mano ` +
+            `en SAP (volver "${code}" a estado '${estadoPrevio}') antes de reintentar.`,
+        }, 502);
+      }
+      this.log.warn(`No se pudo reemitir la boleta ${code}; se la devolvió a '${estadoPrevio}'. Motivo: ${motivo}`);
       throw new HttpException({
         success: false,
         message: 'No se pudo emitir la boleta nueva en SAP. La vacación quedó como estaba, sin cambios.',
