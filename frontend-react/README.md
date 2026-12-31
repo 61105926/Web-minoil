@@ -88,6 +88,10 @@ dirección, ve "No tienes acceso"; un cargo sin módulos ve "Aún no tienes mód
 - **Quién administra:** quien tenga el módulo Permisos y los usuarios de `PERMISOS_ADMINS` en el `.env` del backend
   (varios separados por coma: `PERMISOS_ADMINS=jperez,mrojas`). Cambiar esa lista requiere reiniciar el backend;
   dar el módulo Permisos a un cargo o una excepción desde la pantalla, no.
+- **Admins del servidor:** los de `PERMISOS_ADMINS` ven todos los módulos con el nivel más alto (Control de vehículo
+  en Ver todos), aunque su cargo no tenga ninguno, y un módulo nuevo les aparece sin marcarlo en la matriz. Entran a
+  la pantalla del primer módulo de su cargo. Quien administra por tener el módulo Permisos (por su cargo o por una
+  excepción) ve solo lo que tiene marcado.
 - **Los cambios llegan solos:** la web vuelve a pedir los permisos cada 30 s mientras la pestaña está a la vista,
   al volver a la pestaña y cuando una API responde 403. Si a alguien le quitan un módulo que tiene abierto, pasa a
   ver "No tienes acceso" sin recargar.

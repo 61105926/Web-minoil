@@ -22,6 +22,9 @@ export const esModulo = (id: unknown): id is ModuloId => MODULOS.some((m) => m.i
 
 export const nombreModulo = (id: ModuloId) => MODULOS.find((m) => m.id === id)?.nombre ?? id;
 
+/** Todos los módulos, cada uno con su nivel más alto: lo que ve un admin del servidor (PERMISOS_ADMINS). */
+export const todosLosModulos = (): Permisos => Object.fromEntries(MODULOS.map((m) => [m.id, m.niveles[m.niveles.length - 1]])) as Permisos;
+
 export function nivelValido(modulo: ModuloId, nivel: unknown): nivel is string {
   return (MODULOS.find((m) => m.id === modulo)?.niveles as readonly string[] | undefined)?.includes(nivel as string) ?? false;
 }

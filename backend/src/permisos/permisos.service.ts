@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, ServiceUnav
 import { ConfigService } from '@nestjs/config';
 import { perfilVehiculo } from '../control-vehiculo/perfil';
 import { DatabaseService } from '../database/database.service';
-import { MODULOS, type ModuloId, type Permisos, esModulo, nivelMayor, nivelValido, normalizarCargo } from './modulos';
+import { MODULOS, type ModuloId, type Permisos, esModulo, nivelMayor, nivelValido, normalizarCargo, todosLosModulos } from './modulos';
 
 const T_CARGO = '"MINOILDES"."WEB_PERMISO_CARGO"';
 const T_USUARIO = '"MINOILDES"."WEB_PERMISO_USUARIO"';
@@ -68,7 +68,10 @@ export class PermisosService {
     @Inject(ConfigService) private readonly config: ConfigService,
   ) {}
 
-  /** Usuarios de PERMISOS_ADMINS (.env, separados por coma): siempre entran a Permisos, aunque nadie les haya dado el módulo. */
+  /**
+   * Usuarios de PERMISOS_ADMINS (.env, separados por coma): ven todos los módulos con el nivel más alto (Permisos
+   * incluido), aunque su cargo no tenga ninguno. Un módulo nuevo les aparece sin tener que marcarlo en la matriz.
+   */
   adminsFijos(): string[] {
     return String(this.config.get<string>('PERMISOS_ADMINS') ?? '')
       .split(',')
@@ -122,8 +125,9 @@ export class PermisosService {
     return this.estado!;
   }
 
-  /** Módulos que ve un usuario: los de su cargo más sus excepciones (o los por defecto en modo inicial). */
+  /** Módulos que ve un usuario: los de su cargo más sus excepciones (o los por defecto en modo inicial); un admin del servidor, todos. */
   async permisosDe(usuario: UsuarioToken): Promise<Permisos> {
+    if (this.esAdminFijo(usuario.username)) return todosLosModulos();
     const { config } = await this.configuracion();
     let permisos: Permisos;
     if (!config) {
@@ -135,15 +139,15 @@ export class PermisosService {
         permisos[modulo as ModuloId] = nivelMayor(modulo as ModuloId, permisos[modulo as ModuloId], nivel);
       }
     }
-    if (this.esAdminFijo(usuario.username)) permisos.permisos = 'ver';
     return permisos;
   }
 
   async mios(usuario: UsuarioToken) {
     const { config } = await this.configuracion();
     const permisos = await this.permisosDe(usuario);
-    // El inicio sale de los módulos de su cargo: una excepción (p. ej. Materiales a un chofer) no le cambia la pantalla de entrada.
-    const delCargo = config ? (config.porCargo.get(normalizarCargo(usuario.cargo)) ?? {}) : permisos;
+    // El inicio sale de los módulos de su cargo: una excepción (p. ej. Materiales a un chofer) o ser admin del servidor
+    // no le cambia la pantalla de entrada.
+    const delCargo = config ? (config.porCargo.get(normalizarCargo(usuario.cargo)) ?? {}) : permisosPorDefecto(usuario.cargo);
     return { permisos, inicio: rutaInicio(delCargo) ?? rutaInicio(permisos) };
   }
 

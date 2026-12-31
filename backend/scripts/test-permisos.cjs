@@ -35,6 +35,7 @@ const { ProductosController, ProductosMobileController } = require('../dist/prod
 const { CategoriaRelevamientoController } = require('../dist/categoria-relevamiento/categoria-relevamiento.controller');
 const { CategoriaRelevamientoMobileController } = require('../dist/categoria-relevamiento/categoria-relevamiento-mobile.controller');
 const { ControlVehiculoController } = require('../dist/control-vehiculo/control-vehiculo.controller');
+const { R15Controller } = require('../dist/r-15/r-15.controller');
 
 /** HANA en memoria: las dos tablas de permisos y el procedimiento de empleados. */
 const db = {
@@ -142,6 +143,17 @@ const CHOFER = token('10024141', 'Chofer');
 const JEFE = token('jrojas', 'Jefe reg. de distrib');
 const VENTAS = token('201', 'Ejecutivo de Ventas');
 const ADMIN = token('admin1', 'Analista de Sistemas');
+/** Lo que ve un admin del servidor: todos los módulos con su nivel más alto. */
+const TODOS = {
+  'relevamiento-impostor': 'ver',
+  'reemplazo-cerveza': 'ver',
+  'programacion-relevamiento': 'ver',
+  'r-15': 'ver',
+  materiales: 'ver',
+  distribuidores: 'ver',
+  'control-vehiculo': 'todos',
+  permisos: 'ver',
+};
 
 const pedir = async (ruta, tk, init = {}) => {
   const res = await fetch(base + ruta, {
@@ -177,9 +189,39 @@ test('modo inicial (tablas vacías): rigen los permisos por defecto', async () =
   const ventas = (await pedir('/mios', VENTAS)).body;
   assert.equal(ventas.inicio, '/relevamiento-impostor');
   assert.equal(ventas.permisos.permisos, undefined, 'Permisos no es para todos');
-  const admin = (await pedir('/mios', ADMIN)).body;
-  assert.equal(admin.permisos.permisos, 'ver', 'PERMISOS_ADMINS entra siempre (sin importar mayúsculas)');
+  assert.deepEqual(
+    (await pedir('/mios', ADMIN)).body,
+    { permisos: TODOS, inicio: '/relevamiento-impostor' },
+    'PERMISOS_ADMINS ve todo (sin importar mayúsculas) y entra al primero de los de su cargo',
+  );
   assert.equal((await pedir('/mios', 'token-malo')).status, 401);
+});
+
+test('admin del servidor (PERMISOS_ADMINS): ve todos los módulos aunque su cargo no tenga ninguno', async () => {
+  await silenciar(() => guardar([{ cargo: 'chofer', permisos: { 'control-vehiculo': 'registrar' } }]));
+  // Su cargo (Analista de Sistemas) no tiene fila: igual ve todo, con el nivel más alto, y entra al primero.
+  assert.deepEqual((await pedir('/mios', ADMIN)).body, { permisos: TODOS, inicio: '/relevamiento-impostor' });
+  assert.deepEqual((await pedir('/mios', token('Otro.Admin', 'Cargo Nuevo'))).body.permisos, TODOS, 'el .env se compara sin mayúsculas ni espacios');
+
+  // Si su cargo tiene módulos, entra al primero de esos.
+  await silenciar(() =>
+    guardar([
+      { cargo: 'chofer', permisos: { 'control-vehiculo': 'registrar' } },
+      { cargo: 'analista de sistemas', permisos: { distribuidores: 'ver' } },
+    ]),
+  );
+  assert.deepEqual((await pedir('/mios', ADMIN)).body, { permisos: TODOS, inicio: '/distribuidores' });
+
+  // Las APIs de los módulos también lo dejan pasar; al resto se les sigue pidiendo el módulo.
+  const raiz = base.replace(/\/permisos$/, '');
+  const get = (ruta, tk) => silenciar(() => fetch(raiz + ruta, { headers: { Authorization: `Bearer ${tk}` } }));
+  assert.equal((await get('/salas', ADMIN)).status, 200);
+  assert.equal((await get('/salas', CHOFER)).status, 403);
+
+  // Aunque HANA no responda, un admin no depende de las tablas de permisos.
+  servicio.estado = null;
+  db.falla = Object.assign(new Error('conexión perdida'), { code: -10709 });
+  assert.equal((await get('/salas', ADMIN)).status, 200);
 });
 
 test('si faltan las tablas, rigen los por defecto y la matriz lo avisa', async () => {
@@ -250,6 +292,7 @@ test('APIs de los módulos: la web pide el módulo; lo de la app móvil no se to
     [ReemplazoCervezaController, ['reemplazo-cerveza']],
     [CategoriaRelevamientoController, ['programacion-relevamiento']],
     [ControlVehiculoController, ['control-vehiculo']],
+    [R15Controller, ['r-15']],
   ]) {
     assert.deepEqual(modulos(controlador), esperado, controlador.name);
     assert.ok(conGuard(controlador), `${controlador.name} usa ModuloGuard`);

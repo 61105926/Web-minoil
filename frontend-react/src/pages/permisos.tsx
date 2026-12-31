@@ -257,13 +257,14 @@ const FormExcepcion = ({ modulos, onAgregada }: { modulos: ModuloInfo[]; onAgreg
     );
 };
 
-type Origen = "cargo" | "excepcion" | "admin";
+type Origen = "cargo" | "excepcion";
 const SIN_CARGO = "(sin-cargo)";
 const idDeRuta = (href: string) => href.slice(1) as ModuloId;
 
 /**
  * El menú que vería alguien con lo que está en pantalla (cambios sin guardar incluidos). Repite la regla del
- * backend (permisos.service.ts: permisosDe y mios): su cargo + sus excepciones (gana el nivel mayor) + admin del .env.
+ * backend (permisos.service.ts: permisosDe y mios): su cargo + sus excepciones (gana el nivel mayor); un admin del
+ * .env ve todos los módulos con el nivel más alto.
  */
 function armarMenu(modulos: ModuloInfo[], delCargo: Permisos, extras: Excepcion[], esAdmin: boolean) {
     const permisos: Permisos = { ...delCargo };
@@ -276,9 +277,12 @@ function armarMenu(modulos: ModuloInfo[], delCargo: Permisos, extras: Excepcion[
             origen[ex.modulo] = "excepcion";
         }
     }
-    if (esAdmin && !permisos.permisos) {
-        permisos.permisos = "ver";
-        origen.permisos = "admin";
+    // Un admin del servidor ve todo con el nivel más alto: ahí no importa de dónde sale cada módulo.
+    if (esAdmin) {
+        for (const m of modulos) {
+            permisos[m.id] = m.niveles[m.niveles.length - 1];
+            delete origen[m.id];
+        }
     }
     const items = NAV_ITEMS.filter((item) => permisos[idDeRuta(item.href)]).map((item) => {
         const modulo = idDeRuta(item.href);
@@ -308,15 +312,11 @@ const VerComo = ({
     const persona = modo === "persona" ? lista.empleados?.find((e) => e.usuario === usuario) : undefined;
     const clave = modo === "cargo" ? cargo : persona ? normalizarCargo(persona.cargo) : null;
     const fila = clave == null ? undefined : matriz.cargos.find((c) => c.cargo === clave);
+    const esAdmin = persona ? matriz.admins.includes(persona.usuario) : false;
     const menu =
         clave == null
             ? null
-            : armarMenu(
-                  matriz.modulos,
-                  borrador[clave] ?? {},
-                  persona ? excepciones.filter((e) => e.usuario === persona.usuario) : [],
-                  persona ? matriz.admins.includes(persona.usuario) : false,
-              );
+            : armarMenu(matriz.modulos, borrador[clave] ?? {}, persona ? excepciones.filter((e) => e.usuario === persona.usuario) : [], esAdmin);
     const conCambios = clave != null && modificados.has(clave);
 
     return (
@@ -373,11 +373,18 @@ const VerComo = ({
                 <section aria-label="Vista previa del menú" className="flex flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-sm font-semibold text-secondary">Su menú</p>
-                        {conCambios && (
-                            <Badge size="sm" type="pill-color" color="brand">
-                                Con cambios sin guardar
-                            </Badge>
-                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                            {esAdmin && (
+                                <Badge size="sm" type="pill-color" color="gray">
+                                    Admin del servidor
+                                </Badge>
+                            )}
+                            {conCambios && (
+                                <Badge size="sm" type="pill-color" color="brand">
+                                    Con cambios sin guardar
+                                </Badge>
+                            )}
+                        </div>
                     </div>
                     {menu.items.length === 0 ? (
                         <div className="rounded-xl bg-secondary p-4 ring-1 ring-secondary ring-inset">
@@ -414,11 +421,6 @@ const VerComo = ({
                                                                 Excepción
                                                             </Badge>
                                                         )}
-                                                        {origen === "admin" && (
-                                                            <Badge size="sm" type="pill-color" color="gray">
-                                                                Admin del servidor
-                                                            </Badge>
-                                                        )}
                                                     </li>
                                                 ))}
                                             </ul>
@@ -432,7 +434,9 @@ const VerComo = ({
                                         Al entrar va a <span className="font-medium text-secondary">{nombreModulo(matriz.modulos, menu.inicio)}</span>.{" "}
                                     </>
                                 )}
-                                Lo que no está en esta lista no lo ve en el menú ni puede abrirlo.
+                                {esAdmin
+                                    ? "Es admin del servidor (PERMISOS_ADMINS): ve todos los módulos, también los que se agreguen después."
+                                    : "Lo que no está en esta lista no lo ve en el menú ni puede abrirlo."}
                             </p>
                         </>
                     )}

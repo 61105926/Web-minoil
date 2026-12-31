@@ -42,7 +42,7 @@ export interface Matriz {
     tablaFalta: boolean;
     cargos: FilaCargo[];
     excepciones: Excepcion[];
-    /** Usuarios de PERMISOS_ADMINS en el .env del servidor: siempre entran a Permisos. */
+    /** Usuarios de PERMISOS_ADMINS en el .env del servidor: ven todos los módulos con el nivel más alto. */
     admins: string[];
 }
 
