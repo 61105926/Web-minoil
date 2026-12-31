@@ -31,6 +31,7 @@ export class SurveyService {
           ci: row.ci,
           empID: row.empID,
           phone: row.mobile,
+          email: row.email ?? null,
           cargo: row.jobTitle,
           AD: row.ExtEmpNo,
           url: VACACIONES_URL + encoded,
