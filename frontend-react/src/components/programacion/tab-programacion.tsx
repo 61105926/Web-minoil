@@ -291,6 +291,7 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
                                 label="Fin"
                                 isRequired
                                 isInvalid={!!form.fechafin && form.fechafin < form.fechaini}
+                                desde={form.fechaini}
                                 value={form.fechafin}
                                 onChange={(v) => setForm((f) => ({ ...f, fechafin: v }))}
                             />
@@ -483,6 +484,7 @@ export const TabProgramacion = ({ tareas, setTareas, productos, tradeItems, ciud
                                 <CampoFecha
                                     label="Fin"
                                     isInvalid={editForm.fechafin < editForm.fechaini}
+                                    desde={editForm.fechaini}
                                     value={editForm.fechafin}
                                     onChange={(v) => setEditForm((f) => ({ ...f, fechafin: v }))}
                                 />

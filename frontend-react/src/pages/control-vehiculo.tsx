@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type CalendarDate, today } from "@internationalized/date";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { type CalendarDate, endOfMonth, startOfMonth, today } from "@internationalized/date";
 import { AlertCircle, Car01, Image01, Plus, SearchLg } from "@untitledui/icons";
 import { SinAcceso } from "@/components/app/acceso-modulo";
+import { type AtajoRango, CampoRangoFechas } from "@/components/app/campo-fecha-calendario";
 import { EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { Paginacion } from "@/components/app/paginacion";
-import { DateRangePicker } from "@/components/application/date-picker/date-range-picker";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
 import { SlideoutMenu } from "@/components/application/slideout-menus/slideout-menu";
 import { Table, TableCard } from "@/components/application/table/table";
@@ -139,10 +139,20 @@ const ultimos7Dias = (): Rango => {
     return { start: hoy.subtract({ days: 6 }), end: hoy };
 };
 
+/** Rangos de un toque en el filtro. Ninguno pasa de hoy: no hay registros futuros. */
+const atajosDeRango = (): AtajoRango[] => {
+    const hoy = today(ZONA);
+    const mesPasado = hoy.subtract({ months: 1 });
+    return [
+        { label: "Hoy", value: { start: hoy, end: hoy } },
+        { label: "Últimos 7 días", value: ultimos7Dias() },
+        { label: "Este mes", value: { start: startOfMonth(hoy), end: hoy } },
+        { label: "Mes pasado", value: { start: startOfMonth(mesPasado), end: endOfMonth(mesPasado) } },
+    ];
+};
+
 const VistaJefe = () => {
     const [rango, setRango] = useState<Rango>(ultimos7Dias);
-    const [borrador, setBorrador] = useState<Rango>(rango);
-    const aplicado = useRef(false);
     const { registros, cargando, error, cargar } = useRegistros({ desde: rango.start.toString(), hasta: rango.end.toString() });
     const [busqueda, setBusqueda] = useState("");
     const [pagina, setPagina] = useState(1);
@@ -178,20 +188,14 @@ const VistaJefe = () => {
                     badge={cargando ? undefined : `${filtrados.length} ${filtrados.length === 1 ? "registro" : "registros"}`}
                     contentTrailing={
                         <div className="flex w-full flex-col gap-3 sm:flex-row md:w-auto">
-                            <DateRangePicker
+                            {/* Se aplica al tocar el último día o un atajo; si se cierra a medio elegir, queda el rango de antes. */}
+                            <CampoRangoFechas
                                 aria-label="Rango de fechas"
-                                value={borrador}
-                                onChange={(v) => v && setBorrador({ start: v.start as CalendarDate, end: v.end as CalendarDate })}
-                                onOpenChange={(abierto) => {
-                                    if (abierto) aplicado.current = false;
-                                    // Si se cierra sin "Aplicar" (Cancelar o clic afuera), vuelve al rango vigente.
-                                    else if (!aplicado.current) setBorrador(rango);
-                                }}
-                                onApply={() => {
-                                    aplicado.current = true;
-                                    setRango(borrador);
-                                }}
+                                className="sm:w-auto"
+                                value={rango}
+                                onChange={(v) => v && setRango({ start: v.start as CalendarDate, end: v.end as CalendarDate })}
                                 maxValue={today(ZONA)}
+                                atajos={atajosDeRango()}
                             />
                             <Input
                                 className="w-full sm:w-64"

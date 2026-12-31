@@ -386,9 +386,10 @@ export default function R15() {
 
                         <Select.ComboBox
                             label="Producto"
-                            placeholder={cargando ? "Cargando productos..." : !salaId ? "Elige una sala primero" : "Nombre, código o código de barras"}
+                            placeholder={cargando ? "Cargando productos..." : "Nombre, código o código de barras"}
                             shortcut={false}
-                            isDisabled={cargando || !salaId}
+                            // Son los mismos productos para todas las salas: no hace falta elegir la sala antes.
+                            isDisabled={cargando}
                             items={busquedaDeProducto.opciones.map((p) => ({ id: p.codigo, label: p.nombre, supportingText: p.codigoBarras || p.codigo }))}
                             selectedKey={productoId}
                             onSelectionChange={(key) => setProductoId(key ? String(key) : null)}
@@ -397,9 +398,11 @@ export default function R15() {
                             defaultFilter={() => true}
                             isInvalid={intento && !productoId}
                             hint={
-                                // Solo mientras busca: con la sala sin elegir o el producto ya elegido, el aviso sobra.
-                                salaId && (!producto || busquedaDeProducto.consulta) && busquedaDeProducto.total > MAX_OPCIONES
-                                    ? `${busquedaDeProducto.consulta ? "Coinciden" : "Hay"} ${new Intl.NumberFormat("es-BO").format(busquedaDeProducto.total)} productos: se muestran ${MAX_OPCIONES}. Escribe más para acotar.`
+                                // Solo mientras busca: con el producto ya elegido, el aviso sobra.
+                                (!producto || busquedaDeProducto.consulta) && busquedaDeProducto.total > MAX_OPCIONES
+                                    ? busquedaDeProducto.consulta
+                                        ? `Coinciden ${new Intl.NumberFormat("es-BO").format(busquedaDeProducto.total)} productos: se ven ${MAX_OPCIONES}. Escribe más para acotar.`
+                                        : `Hay ${new Intl.NumberFormat("es-BO").format(busquedaDeProducto.total)} productos: se ven los primeros ${MAX_OPCIONES}; escribe para buscar entre todos.`
                                     : undefined
                             }
                         >

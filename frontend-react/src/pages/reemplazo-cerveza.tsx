@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { type DateValue, getLocalTimeZone, today } from "@internationalized/date";
 import { AlertCircle, Building07, Check, Download01, RefreshCw05, Trash01 } from "@untitledui/icons";
 import { BarraSegmentada, type Segmento } from "@/components/app/barra-segmentada";
+import { CampoFechaCalendario } from "@/components/app/campo-fecha-calendario";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { Esqueleto, EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
 import { toast } from "@/components/app/toast";
-import { DatePicker } from "@/components/application/date-picker/date-picker";
 import { EmptyState } from "@/components/application/empty-state/empty-state";
 import { Table, TableCard } from "@/components/application/table/table";
 import { Badge } from "@/components/base/badges/badges";
@@ -76,6 +76,8 @@ export default function ReemplazoCerveza() {
     const [productoId, setProductoId] = useState<string | null>(null);
     const [cantidad, setCantidad] = useState<number>(NaN);
     const [vencimiento, setVencimiento] = useState<DateValue | null>(null);
+    /** El calendario abre en el mes del último vencimiento guardado: el siguiente suele estar cerca. */
+    const [ultimoVencimiento, setUltimoVencimiento] = useState<DateValue | null>(null);
     const [estado, setEstado] = useState<Estado | null>(null);
     const [intentoGuardar, setIntentoGuardar] = useState(false);
     const [guardando, setGuardando] = useState(false);
@@ -148,6 +150,7 @@ export default function ReemplazoCerveza() {
             toast.success("Reemplazo guardado", `${cantidad} u. de ${cervezas.find((c) => c.codigoProducto === productoId)?.nombreProducto ?? productoId}`);
             // Se conservan la sala y el producto para registrar otro estado del mismo producto.
             setCantidad(NaN);
+            setUltimoVencimiento(vencimiento);
             setVencimiento(null);
             setEstado(null);
             setIntentoGuardar(false);
@@ -288,10 +291,13 @@ export default function ReemplazoCerveza() {
                             placeholder="0"
                             isInvalid={intentoGuardar && !(cantidad > 0)}
                         />
-                        <div className="flex flex-col gap-1.5">
-                            <Label isInvalid={intentoGuardar && !vencimiento}>Fecha de vencimiento</Label>
-                            <DatePicker size="md" value={vencimiento} onChange={elegirVencimiento} />
-                        </div>
+                        <CampoFechaCalendario
+                            label="Fecha de vencimiento"
+                            value={vencimiento}
+                            onChange={elegirVencimiento}
+                            placeholderValue={ultimoVencimiento ?? undefined}
+                            isInvalid={intentoGuardar && !vencimiento}
+                        />
                     </div>
 
                     <div className="flex flex-col gap-1.5">

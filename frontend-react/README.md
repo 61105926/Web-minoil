@@ -54,6 +54,11 @@ src/
   `PageHeader`/`PageContainer`, `toast`, `ConfirmDialog` (nunca `window.confirm`/`alert`),
   `Buscador`, `CampoFecha`, `Paginacion`, `ImportarExcel`, `MenuAcciones` (acciones de tarjetas y filas),
   `EsqueletoTarjetas`/`EsqueletoLista` (mientras carga) y `SlideoutMenu` para formularios largos.
+- Fechas (`components/app/campo-fecha-calendario.tsx`): `CampoFechaCalendario` (un día), `CampoFecha` (lo mismo
+  con "AAAA-MM-DD") y `CampoRangoFechas` (desde y hasta, con atajos como "Últimos 7 días"). No se escriben: abren
+  un calendario con el mes y el año en listas (en el celular, la lista del teléfono) y se cierran al tocar el día, o
+  el último día del rango. No usar el `DatePicker`/`DateRangePicker` de Untitled: avanzan mes por mes y piden
+  "Aplicar".
 - Colores de gráficos: variables `--viz-*` en `styles/globals.css`, validadas para daltonismo en
   claro y oscuro; si se agregan o reordenan, volver a validarlas.
 - Fechas en hora local (`today(getLocalTimeZone())`), nunca `toISOString()` para "hoy".
@@ -110,17 +115,17 @@ dirección, ve "No tienes acceso"; un cargo sin módulos ve "Aún no tienes mód
 Vencimientos por sala. Junta en una pantalla el Inventario y la Consulta del R-15 de Laravel (la ficha de ajuste y
 el PDF R-341 no se pasaron). Se elige cadena y sala de la regional del usuario (`Territory` de OCRD, que sale del
 claim `code_regional` del token; sin él, 2), el producto (OITM sin congelados; se busca por nombre, código o código
-de barras), el tipo de censo (`MINOILDES.TRADE_TipoCenso`), la fecha de vencimiento y la cantidad. Al lado se ve lo
-cargado este mes en esa sala, por día de carga, con aviso de vencido o de que vence en 30 días o menos, y se puede
-borrar un registro.
+de barras; son los mismos para todas las salas, así que se puede elegir antes que la sala), el tipo de censo
+(`MINOILDES.TRADE_TipoCenso`), la fecha de vencimiento y la cantidad. Al lado se ve lo cargado este mes en esa sala,
+por día de carga, con aviso de vencido o de que vence en 30 días o menos, y se puede borrar un registro.
 
 - **Dónde guarda:** `MINOILDES.TRADE_StockLotes`, como Laravel: si la sala ya tiene este mes el mismo producto con el
   mismo censo y vencimiento, se reemplaza la cantidad; si no, se crea el registro. El vencimiento va de un año atrás
   a tres adelante y la cantidad de 1 a 99.999. La tabla no guarda quién cargó; el log del backend sí
   (`[R-15] usuario creado|actualizado|borró: producto en sala, ...`).
-- **Fecha de vencimiento:** no se escribe: al tocar el campo se abre un calendario con el mes y el año en listas
-  (`components/app/campo-fecha-calendario.tsx`) y solo deja elegir días dentro de ese rango. Después de guardar, abre
-  en el mes del último vencimiento guardado, porque el siguiente lote del producto suele estar cerca.
+- **Fecha de vencimiento:** se elige en el calendario de la app (ver Convenciones) y solo deja elegir días dentro de
+  ese rango. Después de guardar, abre en el mes del último vencimiento guardado, porque el siguiente lote del producto
+  suele estar cerca.
 - **API** (`backend/src/r-15/`, módulo `r-15`): `GET /r-15/catalogo`, `GET /r-15/registros?sala=`,
   `POST /r-15/registros` y `DELETE /r-15/registros`. Solo acepta salas de la regional del usuario y solo borra
   registros de este mes.
