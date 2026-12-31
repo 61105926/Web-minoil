@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type DateValue, parseDate, today } from "@internationalized/date";
-import { AlertCircle, AlertTriangle, Building07, Calendar, Check, Hourglass03, SearchLg, Trash01 } from "@untitledui/icons";
+import { AlertCircle, AlertTriangle, Building07, Check, Hourglass03, SearchLg, Trash01 } from "@untitledui/icons";
+import { CampoFechaCalendario } from "@/components/app/campo-fecha-calendario";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { Esqueleto, EsqueletoLista } from "@/components/app/esqueleto";
 import { PageContainer, PageHeader } from "@/components/app/page-header";
@@ -11,7 +12,6 @@ import { Badge } from "@/components/base/badges/badges";
 import { Button } from "@/components/base/buttons/button";
 import { ButtonUtility } from "@/components/base/buttons/button-utility";
 import { Input } from "@/components/base/input/input";
-import { InputDate } from "@/components/base/input/input-date";
 import { InputNumber } from "@/components/base/input/input-number";
 import { Label } from "@/components/base/input/label";
 import { Select } from "@/components/base/select/select";
@@ -134,6 +134,8 @@ export default function R15() {
     const [busquedaProducto, setBusquedaProducto] = useState("");
     const [censo, setCenso] = useState(CENSO_COMUN);
     const [vencimiento, setVencimiento] = useState<DateValue | null>(null);
+    /** El calendario abre en el mes del último vencimiento guardado: el siguiente lote del producto suele estar cerca. */
+    const [ultimoVencimiento, setUltimoVencimiento] = useState<DateValue | null>(null);
     const [cantidad, setCantidad] = useState<number>(NaN);
     const [intento, setIntento] = useState(false);
     const [guardando, setGuardando] = useState(false);
@@ -250,6 +252,7 @@ export default function R15() {
             const { accion, nombre } = await svc.guardar({ sala: salaId, producto: productoId, censo, vencimiento: fv, cantidad });
             toast.success(accion === "actualizado" ? "Cantidad actualizada" : "Guardado", `${unidades(cantidad)} de ${nombre || productoId}, vence ${dma(fv)}`);
             // Se conserva el producto: suele tener más de un vencimiento en la misma sala.
+            setUltimoVencimiento(vencimiento);
             setVencimiento(null);
             setCantidad(NaN);
             setCenso(censoPorDefecto);
@@ -438,12 +441,13 @@ export default function R15() {
                         )}
 
                         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-                            <InputDate
+                            <CampoFechaCalendario
                                 label="Fecha de vencimiento"
-                                icon={Calendar}
-                                shouldForceLeadingZeros
                                 value={vencimiento}
                                 onChange={setVencimiento}
+                                minValue={fechaDe(rango?.desde) ?? undefined}
+                                maxValue={fechaDe(rango?.hasta) ?? undefined}
+                                placeholderValue={ultimoVencimiento ?? undefined}
                                 isDisabled={guardando}
                                 isInvalid={(intento && !vencimiento) || fueraDeRango}
                                 hint={

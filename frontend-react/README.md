@@ -118,6 +118,9 @@ borrar un registro.
   mismo censo y vencimiento, se reemplaza la cantidad; si no, se crea el registro. El vencimiento va de un año atrás
   a tres adelante y la cantidad de 1 a 99.999. La tabla no guarda quién cargó; el log del backend sí
   (`[R-15] usuario creado|actualizado|borró: producto en sala, ...`).
+- **Fecha de vencimiento:** no se escribe: al tocar el campo se abre un calendario con el mes y el año en listas
+  (`components/app/campo-fecha-calendario.tsx`) y solo deja elegir días dentro de ese rango. Después de guardar, abre
+  en el mes del último vencimiento guardado, porque el siguiente lote del producto suele estar cerca.
 - **API** (`backend/src/r-15/`, módulo `r-15`): `GET /r-15/catalogo`, `GET /r-15/registros?sala=`,
   `POST /r-15/registros` y `DELETE /r-15/registros`. Solo acepta salas de la regional del usuario y solo borra
   registros de este mes.
